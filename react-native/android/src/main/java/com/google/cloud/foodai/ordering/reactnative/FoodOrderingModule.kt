@@ -122,6 +122,7 @@ import com.google.android.foodorderingaiagent.models.UserLocation
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.logging.Level
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -134,6 +135,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
 
 /** Internal seam over [FoodOrderingClient] enabling deterministic JVM unit testing. */
@@ -241,10 +244,16 @@ internal constructor(
   )
 
   private val moduleScope = CoroutineScope(SupervisorJob() + mainDispatcher)
-  private var client: FoodOrderingNativeClient? = null
+  private val lifecycleMutex = Mutex()
+  private val stateLock = Any()
+
+  @Volatile private var client: FoodOrderingNativeClient? = null
+  private var subscribedClient: FoodOrderingNativeClient? = null
   private var sessionJob: Job? = null
   private var audioLevelJob: Job? = null
+  private val inFlightEndSessionJobs = mutableSetOf<Job>()
 
+  @Volatile private var activeSessionToken: Long = 0L
   @Volatile private var isSessionActive: Boolean = false
   @Volatile private var activeSessionId: String? = null
   @Volatile private var latestSessionUserInfo: UserInfo? = null
@@ -260,35 +269,53 @@ internal constructor(
 
   @ReactMethod
   override fun initialize(configMap: ReadableMap, promise: Promise) {
-    try {
-      val gcpProjectName =
-        configMap.getString("gcpProjectName")?.takeIf { it.isNotBlank() }
-          ?: throw IllegalArgumentException("gcpProjectName is required.")
-      val location =
-        configMap.getString("location")?.takeIf { it.isNotBlank() }
-          ?: throw IllegalArgumentException("location is required.")
-      val brand =
-        configMap.getString("brand")?.takeIf { it.isNotBlank() }
-          ?: throw IllegalArgumentException("brand is required.")
-      val logLevel = parseLogLevel(configMap.getOptionalString("logLevel"))
+    moduleScope.launch {
+      try {
+        lifecycleMutex.withLock {
+          val gcpProjectName =
+            configMap.getString("gcpProjectName")?.takeIf { it.isNotBlank() }
+              ?: throw IllegalArgumentException("gcpProjectName is required.")
+          val location =
+            configMap.getString("location")?.takeIf { it.isNotBlank() }
+              ?: throw IllegalArgumentException("location is required.")
+          val brand =
+            configMap.getString("brand")?.takeIf { it.isNotBlank() }
+              ?: throw IllegalArgumentException("brand is required.")
+          val logLevel = parseLogLevel(configMap.getOptionalString("logLevel"))
 
-      val sdkConfig =
-        FoodOrderingClientConfig(
-          gcpProjectName = gcpProjectName,
-          location = location,
-          brand = brand,
-          logLevel = logLevel,
+          val sdkConfig =
+            FoodOrderingClientConfig(
+              gcpProjectName = gcpProjectName,
+              location = location,
+              brand = brand,
+              logLevel = logLevel,
+            )
+          sdkConfigurer(sdkConfig)
+          recreateClient()
+          promise.resolve(null)
+        }
+      } catch (e: CancellationException) {
+        promise.reject("INITIALIZE_ERROR", e.message ?: "FoodOrderingClient initialization cancelled.", e)
+        throw e
+      } catch (e: Exception) {
+        promise.reject(
+          "INITIALIZE_ERROR",
+          e.message ?: "Failed to initialize FoodOrderingClient",
+          e,
         )
-      sdkConfigurer(sdkConfig)
-      recreateClient()
-      promise.resolve(null)
-    } catch (e: Exception) {
-      promise.reject("INITIALIZE_ERROR", e.message ?: "Failed to initialize FoodOrderingClient", e)
+      }
     }
   }
 
   private fun recreateClient(): FoodOrderingNativeClient {
-    client?.release()
+    val previousClient: FoodOrderingNativeClient?
+    synchronized(stateLock) {
+      clearActiveSessionStateLocked()
+      previousClient = client
+      client = null
+    }
+    failPendingDelegateRequests("FoodOrderingClient was reinitialized.")
+    previousClient?.release()
     val created =
       clientFactory(
         FoodOrderingClientHandlers(
@@ -314,7 +341,7 @@ internal constructor(
             FoodOrderingClientLoyaltyHandler { request -> requestLoyaltyFromBridge(request) },
         )
       )
-    client = created
+    synchronized(stateLock) { client = created }
     return created
   }
 
@@ -386,86 +413,150 @@ internal constructor(
 
   @ReactMethod
   override fun startSession(sessionConfigMap: ReadableMap, promise: Promise) {
-    val currentClient = client
-    if (currentClient == null) {
-      promise.reject(
-        "NOT_INITIALIZED",
-        "FoodOrderingClient is not initialized. Call initialize() first.",
-      )
-      return
-    }
-
-    try {
-      val storeId =
-        sessionConfigMap.getString("storeId")?.takeIf { it.isNotBlank() }
-          ?: throw IllegalArgumentException("storeId is required in OrderingSessionConfig.")
-      val customSessionId =
-        sessionConfigMap.getOptionalString("sessionId")?.takeIf { it.isNotBlank() }
-      val resolvedSessionId = customSessionId ?: "android-session-${UUID.randomUUID()}"
-      val userInfo = sessionConfigMap.getOptionalMap("userInfo")?.toUserInfo()
-      val featureGateMap =
-        sessionConfigMap.getOptionalMap("featureGate")
-          ?: sessionConfigMap.getOptionalMap("featureGates")
-
-      val wasSessionActive = isSessionActive
-
-      val sessionConfig =
-        OrderingSessionConfig(
-          storeId = storeId,
-          sessionId = resolvedSessionId,
-          userInfo = userInfo,
-          featureGate = featureGateMap?.toFeatureGates(),
-          initialUtterance = sessionConfigMap.getOptionalString("initialUtterance"),
-          daypartId = sessionConfigMap.getOptionalString("daypartId"),
-          initialOrder = sessionConfigMap.getOptionalMap("initialOrder")?.toOrder(),
-        )
-
-      if (!wasSessionActive) {
-        sessionJob?.cancel()
-        sessionJob = null
-        latestSessionUserInfo = userInfo
-        activeSessionId = resolvedSessionId
-        isSessionActive = true
-      }
-
-      val context = reactContext.currentActivity ?: reactContext
-      val responseFlow = currentClient.startSession(context, moduleScope, sessionConfig)
-
-      if (!wasSessionActive) {
-        val job =
-          moduleScope.launch(start = CoroutineStart.LAZY) {
-            responseFlow
-              .catch { throwable ->
-                val currentId = activeSessionId ?: resolvedSessionId
-                emitErrorEvent(
-                  sessionId = currentId,
-                  code = "STREAM_CLOSED",
-                  message = throwable.message ?: "Ordering stream terminated with an error.",
-                )
-                clearActiveSessionState()
-              }
-              .collect { response -> handleOrderResponse(response) }
+    moduleScope.launch {
+      try {
+        lifecycleMutex.withLock {
+          val currentClient = synchronized(stateLock) { client }
+          if (currentClient == null) {
+            promise.reject(
+              "NOT_INITIALIZED",
+              "FoodOrderingClient is not initialized. Call initialize() first.",
+            )
+            return@withLock
           }
-        sessionJob = job
-        job.start()
-      }
 
-      if (isSessionActive && audioLevelJob?.isActive != true) {
-        audioLevelJob?.cancel()
-        val audioJob =
-          moduleScope.launch(start = CoroutineStart.LAZY) {
-            currentClient.audioLevelFlow.collect { level ->
-              val payload = createMap().apply { putDouble("audioLevel", level.toDouble()) }
-              dispatchOnAudioLevel(payload)
+          val storeId =
+            sessionConfigMap.getString("storeId")?.takeIf { it.isNotBlank() }
+              ?: throw IllegalArgumentException("storeId is required in OrderingSessionConfig.")
+          val customSessionId =
+            sessionConfigMap.getOptionalString("sessionId")?.takeIf { it.isNotBlank() }
+          val resolvedSessionId = customSessionId ?: "android-session-${UUID.randomUUID()}"
+          val userInfo = sessionConfigMap.getOptionalMap("userInfo")?.toUserInfo()
+          val featureGateMap =
+            sessionConfigMap.getOptionalMap("featureGate")
+              ?: sessionConfigMap.getOptionalMap("featureGates")
+
+          val sessionConfig =
+            OrderingSessionConfig(
+              storeId = storeId,
+              sessionId = resolvedSessionId,
+              userInfo = userInfo,
+              featureGate = featureGateMap?.toFeatureGates(),
+              initialUtterance = sessionConfigMap.getOptionalString("initialUtterance"),
+              daypartId = sessionConfigMap.getOptionalString("daypartId"),
+              initialOrder = sessionConfigMap.getOptionalMap("initialOrder")?.toOrder(),
+            )
+
+          val alreadyCollectingCurrentClient: Boolean
+          val sessionToken: Long
+          synchronized(stateLock) {
+            alreadyCollectingCurrentClient =
+              isSessionActive &&
+                subscribedClient === currentClient &&
+                sessionJob?.isActive == true
+            if (!alreadyCollectingCurrentClient) {
+              clearActiveSessionStateLocked()
+              activeSessionToken += 1L
+              sessionToken = activeSessionToken
+              subscribedClient = currentClient
+              latestSessionUserInfo = userInfo
+              activeSessionId = resolvedSessionId
+              isSessionActive = true
+            } else {
+              sessionToken = activeSessionToken
             }
           }
-        audioLevelJob = audioJob
-        audioJob.start()
-      }
 
-      promise.resolve(resolvedSessionId)
-    } catch (e: Exception) {
-      promise.reject("START_SESSION_ERROR", e.message ?: "Failed to start ordering session", e)
+          val context = reactContext.currentActivity ?: reactContext
+          val responseFlow =
+            try {
+              currentClient.startSession(context, moduleScope, sessionConfig)
+            } catch (e: Exception) {
+              if (!alreadyCollectingCurrentClient) {
+                clearActiveSessionState(expectedToken = sessionToken)
+              }
+              throw e
+            }
+
+          if (!alreadyCollectingCurrentClient) {
+            val job =
+              moduleScope.launch(start = CoroutineStart.LAZY) {
+                responseFlow
+                  .catch { throwable ->
+                    if (activeSessionToken != sessionToken) {
+                      return@catch
+                    }
+                    val currentId = activeSessionId ?: resolvedSessionId
+                    emitErrorEvent(
+                      sessionId = currentId,
+                      code = "STREAM_CLOSED",
+                      message = throwable.message ?: "Ordering stream terminated with an error.",
+                    )
+                    clearActiveSessionState(expectedToken = sessionToken)
+                  }
+                  .collect { response ->
+                    handleOrderResponse(response, expectedSessionToken = sessionToken)
+                  }
+              }
+            val shouldStartJob =
+              synchronized(stateLock) {
+                if (activeSessionToken == sessionToken && isSessionActive) {
+                  sessionJob = job
+                  true
+                } else {
+                  job.cancel()
+                  false
+                }
+              }
+            if (shouldStartJob) {
+              job.start()
+            }
+          }
+
+          val shouldStartAudioLevelJob =
+            synchronized(stateLock) {
+              isSessionActive &&
+                (subscribedClient !== currentClient || audioLevelJob?.isActive != true)
+            }
+          if (shouldStartAudioLevelJob) {
+            val audioJob =
+              moduleScope.launch(start = CoroutineStart.LAZY) {
+                currentClient.audioLevelFlow.collect { level ->
+                  if (activeSessionToken != sessionToken) {
+                    return@collect
+                  }
+                  val payload = createMap().apply { putDouble("audioLevel", level.toDouble()) }
+                  dispatchOnAudioLevel(payload)
+                }
+              }
+            val shouldStartAudio =
+              synchronized(stateLock) {
+                if (activeSessionToken == sessionToken && isSessionActive) {
+                  audioLevelJob?.cancel()
+                  audioLevelJob = audioJob
+                  true
+                } else {
+                  audioJob.cancel()
+                  false
+                }
+              }
+            if (shouldStartAudio) {
+              audioJob.start()
+            }
+          }
+
+          promise.resolve(resolvedSessionId)
+        }
+      } catch (e: CancellationException) {
+        promise.reject(
+          "START_SESSION_ERROR",
+          e.message ?: "Ordering session start was cancelled.",
+          e,
+        )
+        throw e
+      } catch (e: Exception) {
+        promise.reject("START_SESSION_ERROR", e.message ?: "Failed to start ordering session", e)
+      }
     }
   }
 
@@ -567,20 +658,34 @@ internal constructor(
 
   @ReactMethod
   override fun endSession(waitUntilComplete: Boolean, promise: Promise) {
-    val activeClient = client
-    if (activeClient == null) {
-      promise.resolve(null)
-      return
-    }
-    moduleScope.launch {
-      try {
-        activeClient.endSession(waitUntilComplete)
-        clearActiveSessionState()
-        promise.resolve(null)
-      } catch (e: Exception) {
-        promise.reject("END_SESSION_ERROR", e.message ?: "Failed to end session", e)
+    val job =
+      moduleScope.launch(start = CoroutineStart.LAZY) {
+        try {
+          lifecycleMutex.withLock {
+            val activeClient =
+              synchronized(stateLock) {
+                clearActiveSessionStateLocked()
+                client
+              }
+            if (activeClient != null) {
+              activeClient.endSession(waitUntilComplete)
+            }
+            promise.resolve(null)
+          }
+        } catch (e: CancellationException) {
+          promise.resolve(null)
+          throw e
+        } catch (e: Exception) {
+          promise.reject("END_SESSION_ERROR", e.message ?: "Failed to end session", e)
+        } finally {
+          val currentJob = coroutineContext[Job]
+          if (currentJob != null) {
+            synchronized(stateLock) { inFlightEndSessionJobs.remove(currentJob) }
+          }
+        }
       }
-    }
+    synchronized(stateLock) { inFlightEndSessionJobs.add(job) }
+    job.start()
   }
 
   @ReactMethod
@@ -607,10 +712,21 @@ internal constructor(
     moduleScope.cancel()
   }
 
-  private fun clearActiveSessionState() {
+  private fun clearActiveSessionState(expectedToken: Long? = null) {
+    synchronized(stateLock) {
+      if (expectedToken != null && activeSessionToken != expectedToken) {
+        return
+      }
+      clearActiveSessionStateLocked()
+    }
+  }
+
+  private fun clearActiveSessionStateLocked() {
+    activeSessionToken += 1L
     isSessionActive = false
     activeSessionId = null
     latestSessionUserInfo = null
+    subscribedClient = null
     sessionJob?.cancel()
     sessionJob = null
     audioLevelJob?.cancel()
@@ -620,18 +736,31 @@ internal constructor(
   private fun OrderResponse.Error.isTerminalSessionError(): Boolean =
     when (this) {
       is OrderResponse.Error.SessionAlreadyStarted,
-      is OrderResponse.Error.SessionNotStarted -> false
+      is OrderResponse.Error.SessionNotStarted,
+      is OrderResponse.Error.InternalServerError -> false
       else -> true
     }
 
-  private fun cleanup() {
-    clearActiveSessionState()
-    client?.release()
-    client = null
+  private fun failPendingDelegateRequests(reason: String) {
     pendingDelegateRequests.values.forEach {
-      it.completeExceptionally(IllegalStateException("FoodOrderingModule was released."))
+      it.completeExceptionally(IllegalStateException(reason))
     }
     pendingDelegateRequests.clear()
+  }
+
+  private fun cleanup() {
+    val jobsToCancel: List<Job>
+    val previousClient: FoodOrderingNativeClient?
+    synchronized(stateLock) {
+      jobsToCancel = inFlightEndSessionJobs.toList()
+      inFlightEndSessionJobs.clear()
+      clearActiveSessionStateLocked()
+      previousClient = client
+      client = null
+    }
+    jobsToCancel.forEach { it.cancel() }
+    previousClient?.release()
+    failPendingDelegateRequests("FoodOrderingModule was released.")
   }
 
   // ==========================================================================
@@ -874,10 +1003,21 @@ internal constructor(
   }
 
   internal fun handleOrderResponse(response: OrderResponse) {
+    handleOrderResponse(response, expectedSessionToken = null)
+  }
+
+  private fun handleOrderResponse(response: OrderResponse, expectedSessionToken: Long?) {
+    if (expectedSessionToken != null && activeSessionToken != expectedSessionToken) {
+      return
+    }
     when (response) {
       is OrderResponse.SessionStarted -> {
         if (response.sessionId.isNotBlank()) {
-          activeSessionId = response.sessionId
+          synchronized(stateLock) {
+            if (expectedSessionToken == null || activeSessionToken == expectedSessionToken) {
+              activeSessionId = response.sessionId
+            }
+          }
         }
         dispatchOnSessionStarted(
           createMap().apply { putString("sessionId", response.sessionId) }
@@ -906,7 +1046,7 @@ internal constructor(
             response.endSession.storeSchedule?.let { putMap("storeSchedule", it.toWritableMap()) }
           }
         dispatchOnSessionEnded(payload)
-        clearActiveSessionState()
+        clearActiveSessionState(expectedToken = expectedSessionToken)
       }
       is OrderResponse.TurnCompleted -> {
         val payload = createMap().apply { putString("sessionId", response.sessionId) }
@@ -993,7 +1133,7 @@ internal constructor(
           message = response.message,
         )
         if (response.isTerminalSessionError()) {
-          clearActiveSessionState()
+          clearActiveSessionState(expectedToken = expectedSessionToken)
         }
       }
     }

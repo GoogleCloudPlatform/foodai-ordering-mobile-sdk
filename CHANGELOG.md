@@ -5,6 +5,24 @@ All notable changes to the Google Cloud Food Ordering AI Agent Mobile SDKs — *
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.2] - 2026-12-10
+
+### React Native
+
+*Targets native Android (`0.7.1`) and iOS (`v0.7.1`) Food Ordering AI Agent SDKs; no native SDK update is required.*
+
+#### Fixed
+- **Android Session Reopen Transcript & Event Delivery (`FoodOrderingModule.kt`)**:
+  - Cleared active session state and cancelled existing `sessionFlow` / `audioLevelFlow` collectors before releasing and recreating the native `FoodOrderingClient` in `initialize()`, preventing collectors from staying orphaned on the released client if `initialize()` / `configure()` is invoked while a session is still active.
+  - Serialized `initialize()`, `startSession()`, and `endSession()` transitions with a coroutine mutex and monotonic session token, clearing active session state before awaiting native `endSession(waitUntilComplete)` so an unawaited `endSession()` racing with a subsequent `startSession()` cannot cancel the reopened session's event collectors while audio continues playing.
+  - Treated `OrderResponse.Error.InternalServerError` as non-terminal (matching native `FoodOrderingClientImpl`, which keeps the active session running) so transient request-enqueue errors do not stop stream event collection.
+  - Added JVM unit tests in `FoodOrderingModuleTest.kt` covering re-initialization while active, unawaited `endSession()` racing with `startSession()`, non-terminal `InternalServerError`, and `release()` while `endSession()` is in flight.
+
+#### Changed
+- **Quick Start & Sample App Lifecycle Controls**:
+  - Updated `react-native/README.md` Quick Start to call `foodOrderingClient.initialize()` once at app startup (instead of inside a mountable screen's `useEffect`) and to await `endSession()` before starting or reopening a session.
+  - Added live same-session close/reopen test controls (`Resume Same Session`, `Reopen (Unawaited End)`, and `Re-init & Reopen`) and an agent text update counter to `react-native/example/src/App.tsx`.
+
 ## [0.7.1] - 2026-11-13
 
 ### iOS
