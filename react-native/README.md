@@ -55,7 +55,7 @@ Built for **React Native `>=0.76.0` (New Architecture / TurboModules + Codegen `
 ### Option A: Install from GitHub Release Tarball
 
 ```bash
-npm install https://github.com/GoogleCloudPlatform/foodai-ordering-mobile-sdk/releases/download/v0.7.1/google-cloud-foodai-ordering-react-native-0.7.1.tgz
+npm install https://github.com/GoogleCloudPlatform/foodai-ordering-mobile-sdk/releases/download/v0.7.2/google-cloud-foodai-ordering-react-native-0.7.2.tgz
 ```
 
 ### Option B: Install from npm (when published)
@@ -149,7 +149,7 @@ npm install @google-cloud/foodai-ordering-react-native
 
 ## 3. Implementing `FoodOrderingDelegate` & Quick Start Example (TSX)
 
-The host application implements `FoodOrderingDelegate` and registers it via `foodOrderingClient.setDelegate(delegate)` (or passes `delegate` directly in `foodOrderingClient.initialize({ ..., delegate })`).
+The host application implements `FoodOrderingDelegate` and registers it via `foodOrderingClient.setDelegate(delegate)` (or passes `delegate` directly in `foodOrderingClient.initialize({ ..., delegate })`). Call `foodOrderingClient.initialize(...)` (or its alias `configure(...)`) **once at application startup**, and `await foodOrderingClient.endSession(...)` before starting or reopening a session.
 
 Whenever the Food Ordering AI Agent requests an auth token or invokes a client execution callback (`finalizeOrder`, `orderPrices`, `submitOrder`, `orderStatus`, or `loyalty`), the plugin invokes your async TypeScript delegate method and returns the response to the ordering stream. If an optional callback is omitted, the SDK uses `sessionConfig.userInfo.paymentInfo` for `finalizeOrder`, `{ success: false }` for `orderPrices`, `submitOrder`, and `orderStatus`, and the native SDK's unregistered-handler response for `handleLoyalty`.
 
@@ -188,6 +188,21 @@ import {
   type SubmitOrderRequest,
   type SubmitOrderResponse,
 } from '@google-cloud/foodai-ordering-react-native';
+
+// Call initialize() / configure() once at application startup (for example, in
+// App.tsx or a shared SDK bootstrap module), rather than on every modal mount.
+let sdkInitPromise: Promise<void> | null = null;
+export function ensureFoodOrderingInitialized(): Promise<void> {
+  if (sdkInitPromise == null) {
+    sdkInitPromise = foodOrderingClient.initialize({
+      gcpProjectName: 'my-foodai-gcp-project',
+      location: 'global',
+      brand: 'my-brand',
+      logLevel: 'ERROR',
+    });
+  }
+  return sdkInitPromise;
+}
 
 export function VoiceOrderingScreen(): React.JSX.Element {
   const [sessionId, setSessionId] = useState<string | null>(null);
@@ -306,24 +321,18 @@ export function VoiceOrderingScreen(): React.JSX.Element {
       },
     };
 
-    async function setupClient() {
-      foodOrderingClient.setDelegate(delegate);
-      await foodOrderingClient.initialize({
-        gcpProjectName: 'my-foodai-gcp-project',
-        location: 'global',
-        brand: 'my-brand',
-        logLevel: 'ERROR',
-      });
-    }
-
-    void setupClient();
+    foodOrderingClient.setDelegate(delegate);
+    void ensureFoodOrderingInitialized();
 
     return () => {
+      // When closing a Voice modal/screen via a button handler, prefer awaiting
+      // `await foodOrderingClient.endSession(false)` before dismissing or reopening.
       void foodOrderingClient.endSession(false);
     };
   }, []);
 
   const handleStartOrdering = async () => {
+    await ensureFoodOrderingInitialized();
     const granted = await foodOrderingClient.requestMicrophonePermission();
     if (!granted) {
       return;
@@ -415,7 +424,7 @@ export function VoiceOrderingScreen(): React.JSX.Element {
 
 | Method | Description |
 | :--- | :--- |
-| `initialize(config: FoodOrderingClientConfig)` | Configures the native SDK (`gcpProjectName`, `location`, `brand`, optional `logLevel` (`'DEBUG' \| 'INFO' \| 'WARNING' \| 'ERROR' \| 'NONE'`, default `'ERROR'`), and `delegate`). |
+| `initialize(config: FoodOrderingClientConfig)` | Configures the native SDK (`gcpProjectName`, `location`, `brand`, optional `logLevel` (`'DEBUG' \| 'INFO' \| 'WARNING' \| 'ERROR' \| 'NONE'`, default `'ERROR'`), and `delegate`). Call once at app startup before starting a session (aliased as `configure()`). |
 | `setDelegate(delegate: FoodOrderingDelegate)` | Registers or updates the `FoodOrderingDelegate` implementation for all client execution callbacks (including mid-session updates to optional callbacks such as `handleLoyalty`), auth token requests, audio levels, and stream events. |
 | `requestMicrophonePermission()` | Checks and requests OS microphone permission (`Promise<boolean>`). |
 | `startSession(config: OrderingSessionConfig)` | Starts a voice ordering session (`storeId`, `userInfo` including `location`, `initialOrder`, `featureGate` including `storeSelectionEnabled` & `offersAndLoyaltyEnabled`) and resolves with the active `sessionId` (`Promise<string>`). Preserves mid-session `STORE_CHANGE` stores automatically across background/foreground reconnects. |
@@ -423,7 +432,7 @@ export function VoiceOrderingScreen(): React.JSX.Element {
 | `updateOrderState(order: Order)` | Pushes a client-side `Order` state update (e.g., from a touch UI cart edit) to the ordering agent. |
 | `sendCustomizedInput(input)` | Sends a `CustomizedInput` (`{ parameters: Record<string, string> }` or flat key-value map) to the active ordering session. |
 | `pauseMicrophone()` / `resumeMicrophone()` | Pauses or resumes microphone capture while keeping the ordering session open. |
-| `endSession(waitUntilComplete?)` | Ends the ordering session and stops audio capture and playback. |
+| `endSession(waitUntilComplete?)` | Ends the ordering session and stops audio capture and playback (`waitUntilComplete` defaults to `true`). Prefer `await endSession(...)` before starting or reopening a session. |
 | `release()` | Stops any active session, releases native SDK resources, and removes all active event and delegate listeners. |
 | `onSessionStarted` / `onOrderUpdate` / `onSessionEnded` / `onTurnCompleted` / `onError` / `onSpeechRecognition` / `onAgentText` / `onSuggestedOptions` / `onRecommendedOrders` / `onAgentEvent` / `onInterruptionSignal` / `onSessionLifecycle` / `onAudioLevel` | Individual typed `FoodOrderingSubscription` helpers (can be used alongside or instead of `delegate.handleEvent`). |
 

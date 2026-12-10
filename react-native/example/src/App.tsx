@@ -314,6 +314,7 @@ export function App(): React.JSX.Element {
   const [speechTranscript, setSpeechTranscript] = useState<string>('');
   const [isTranscriptFinal, setIsTranscriptFinal] = useState<boolean>(false);
   const [agentText, setAgentText] = useState<string>('');
+  const [agentTextCount, setAgentTextCount] = useState<number>(0);
   const [turnCount, setTurnCount] = useState<number>(0);
 
   const [orderState, setOrderState] = useState<UpdatedOrderState | null>(null);
@@ -556,6 +557,7 @@ export function App(): React.JSX.Element {
       }),
       foodOrderingClient.onAgentText((event) => {
         setAgentText(event.text);
+        setAgentTextCount((prev) => prev + 1);
       }),
       foodOrderingClient.onOrderUpdate(handleOrderUpdateEvent),
       foodOrderingClient.onSuggestedOptions(handleSuggestedOptionsEvent),
@@ -600,32 +602,15 @@ export function App(): React.JSX.Element {
     handleSuggestedOptionsEvent,
   ]);
 
-  /**
-   * Requests microphone permission and starts a new voice ordering session.
-   */
-  const handleStartSession = useCallback(async (): Promise<void> => {
-    setErrorBanner(null);
-    setEndSessionInfo(null);
-    try {
-      if (!isConfigured) {
-        await configureSdk();
-      }
-      const granted = await foodOrderingClient.requestMicrophonePermission();
-      if (!granted) {
-        setErrorBanner({
-          code: 'MICROPHONE_PERMISSION_NOT_GRANTED',
-          message: 'Microphone permission was denied by the user.',
-          guidance: getErrorGuidance('MICROPHONE_PERMISSION_NOT_GRANTED'),
-        });
-        return;
-      }
-      setLifecycleState('CONNECTING');
-      setIsMicMuted(false);
-
+  const buildSessionConfig = useCallback(
+    (reuseSessionId?: string): OrderingSessionConfig => {
       const baseSession = appConfig.sessionConfig;
-      const mergedSessionConfig: OrderingSessionConfig = {
+      return {
         ...baseSession,
         storeId: activeStoreId,
+        ...(reuseSessionId != null && reuseSessionId !== ''
+          ? { sessionId: reuseSessionId }
+          : {}),
         userInfo: {
           ...baseSession.userInfo,
           location: includeSampleLocation
@@ -641,23 +626,120 @@ export function App(): React.JSX.Element {
           offersAndLoyaltyEnabled,
         },
       };
+    },
+    [
+      activeStoreId,
+      appConfig.sessionConfig,
+      includeSampleLocation,
+      offersAndLoyaltyEnabled,
+      storeSelectionEnabled,
+    ]
+  );
 
-      const startedId =
-        await foodOrderingClient.startSession(mergedSessionConfig);
+  /**
+   * Requests microphone permission and starts (or resumes) a voice ordering session.
+   */
+  const handleStartSession = useCallback(
+    async (reuseSessionId?: string): Promise<void> => {
+      setErrorBanner(null);
+      setEndSessionInfo(null);
+      try {
+        if (!isConfigured) {
+          await configureSdk();
+        }
+        const granted = await foodOrderingClient.requestMicrophonePermission();
+        if (!granted) {
+          setErrorBanner({
+            code: 'MICROPHONE_PERMISSION_NOT_GRANTED',
+            message: 'Microphone permission was denied by the user.',
+            guidance: getErrorGuidance('MICROPHONE_PERMISSION_NOT_GRANTED'),
+          });
+          return;
+        }
+        setLifecycleState('CONNECTING');
+        setIsMicMuted(false);
+        setSpeechTranscript('');
+        setAgentText('');
+        if (reuseSessionId == null) {
+          setAgentTextCount(0);
+          setTurnCount(0);
+        } else {
+          appendDelegateLog(`Resuming session ${reuseSessionId}...`);
+        }
+
+        const startedId = await foodOrderingClient.startSession(
+          buildSessionConfig(reuseSessionId)
+        );
+        setSessionId(startedId);
+      } catch (err: unknown) {
+        setLifecycleState('IDLE');
+        setErrorBanner(parseThrownError(err));
+      }
+    },
+    [appendDelegateLog, buildSessionConfig, configureSdk, isConfigured]
+  );
+
+  /**
+   * Exercises the close/reopen race where `endSession(true)` is fired without
+   * awaiting completion and `startSession` immediately reopens the same session.
+   */
+  const handleReopenWithUnawaitedEnd = useCallback(async (): Promise<void> => {
+    const currentId = sessionId;
+    if (currentId == null) {
+      return;
+    }
+    setErrorBanner(null);
+    setEndSessionInfo(null);
+    setLifecycleState('CONNECTING');
+    setIsMicMuted(false);
+    setAudioLevel(0);
+    setSpeechTranscript('');
+    setAgentText('');
+    appendDelegateLog(
+      `Reopening ${currentId} (unawaited endSession(true) -> startSession)...`
+    );
+    try {
+      void foodOrderingClient.endSession(true);
+      const startedId = await foodOrderingClient.startSession(
+        buildSessionConfig(currentId)
+      );
       setSessionId(startedId);
     } catch (err: unknown) {
       setLifecycleState('IDLE');
       setErrorBanner(parseThrownError(err));
     }
-  }, [
-    activeStoreId,
-    appConfig.sessionConfig,
-    configureSdk,
-    includeSampleLocation,
-    isConfigured,
-    offersAndLoyaltyEnabled,
-    storeSelectionEnabled,
-  ]);
+  }, [appendDelegateLog, buildSessionConfig, sessionId]);
+
+  /**
+   * Exercises re-calling `configure()` / `initialize()` while a session is active
+   * (e.g., remounting a Voice modal) and reopening the same session ID.
+   */
+  const handleReinitAndReopen = useCallback(async (): Promise<void> => {
+    const currentId = sessionId;
+    if (currentId == null) {
+      return;
+    }
+    setErrorBanner(null);
+    setEndSessionInfo(null);
+    setLifecycleState('CONNECTING');
+    setIsMicMuted(false);
+    setAudioLevel(0);
+    setSpeechTranscript('');
+    setAgentText('');
+    appendDelegateLog(
+      `Re-initializing client while active and reopening ${currentId}...`
+    );
+    try {
+      await configureSdk();
+      const startedId = await foodOrderingClient.startSession(
+        buildSessionConfig(currentId)
+      );
+      setSessionId(startedId);
+    } catch (err: unknown) {
+      setLifecycleState('IDLE');
+      setErrorBanner(parseThrownError(err));
+    }
+  }, [appendDelegateLog, buildSessionConfig, configureSdk, sessionId]);
 
   /**
    * Ends the current ordering session after draining any buffered agent audio.
@@ -1191,14 +1273,28 @@ export function App(): React.JSX.Element {
 
           <View style={styles.buttonRow}>
             {!isSessionActiveOrConnecting ? (
-              <Pressable
-                style={[styles.button, styles.primaryButton]}
-                onPress={() => {
-                  void handleStartSession();
-                }}
-              >
-                <Text style={styles.buttonText}>Start Voice Session</Text>
-              </Pressable>
+              <>
+                <Pressable
+                  style={[styles.button, styles.primaryButton]}
+                  onPress={() => {
+                    void handleStartSession();
+                  }}
+                >
+                  <Text style={styles.buttonText}>Start Voice Session</Text>
+                </Pressable>
+                {sessionId != null ? (
+                  <Pressable
+                    style={[styles.button, styles.secondaryButton]}
+                    onPress={() => {
+                      void handleStartSession(sessionId);
+                    }}
+                  >
+                    <Text style={styles.secondaryButtonText}>
+                      Resume Same Session
+                    </Text>
+                  </Pressable>
+                ) : null}
+              </>
             ) : (
               <>
                 <Pressable
@@ -1222,6 +1318,31 @@ export function App(): React.JSX.Element {
               </>
             )}
           </View>
+
+          {isSessionActiveOrConnecting && sessionId != null ? (
+            <View style={styles.buttonRow}>
+              <Pressable
+                style={[styles.button, styles.secondaryButton]}
+                onPress={() => {
+                  void handleReopenWithUnawaitedEnd();
+                }}
+              >
+                <Text style={styles.secondaryButtonText}>
+                  Reopen (Unawaited End)
+                </Text>
+              </Pressable>
+              <Pressable
+                style={[styles.button, styles.secondaryButton]}
+                onPress={() => {
+                  void handleReinitAndReopen();
+                }}
+              >
+                <Text style={styles.secondaryButtonText}>
+                  Re-init &amp; Reopen
+                </Text>
+              </Pressable>
+            </View>
+          ) : null}
         </View>
 
         {/* Transcript & Agent Response */}
@@ -1241,7 +1362,10 @@ export function App(): React.JSX.Element {
               : 'Speak into the microphone or send a text message below.'}
           </Text>
 
-          <Text style={[styles.label, styles.topSpacing]}>Agent Response</Text>
+          <Text style={[styles.label, styles.topSpacing]}>
+            Agent Response ({agentTextCount}{' '}
+            {agentTextCount === 1 ? 'update' : 'updates'})
+          </Text>
           <Text style={styles.agentText}>
             {agentText !== '' ? agentText : 'Waiting for agent response...'}
           </Text>

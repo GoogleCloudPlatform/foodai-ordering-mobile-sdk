@@ -16,7 +16,7 @@
 
 # Food AI Ordering React Native SDK — Sample App (`example/`)
 
-Minimal single-screen React Native (`0.83`, New Architecture) sample application demonstrating how to integrate `@google-cloud/foodai-ordering-react-native` (`file:..`) `v0.7.1` on Android and iOS.
+Minimal single-screen React Native (`0.83`, New Architecture) sample application demonstrating how to integrate `@google-cloud/foodai-ordering-react-native` (`file:..`) `v0.7.2` on Android and iOS (targeting native Android and iOS SDKs `v0.7.1`).
 
 ---
 
@@ -112,7 +112,7 @@ If you copy `example/` out as a standalone project outside of this repository:
 
 1. Replace `"@google-cloud/foodai-ordering-react-native": "file:.."` in `package.json` by installing the GitHub Release tarball:
    ```bash
-   npm install https://github.com/GoogleCloudPlatform/foodai-ordering-mobile-sdk/releases/download/v0.7.1/google-cloud-foodai-ordering-react-native-0.7.1.tgz
+   npm install https://github.com/GoogleCloudPlatform/foodai-ordering-mobile-sdk/releases/download/v0.7.2/google-cloud-foodai-ordering-react-native-0.7.2.tgz
    ```
 2. Replace `metro.config.js` and `react-native.config.js` with the standard React Native defaults (or remove the `..` parent-directory overrides in `metro.config.js`, `react-native.config.js`, `tsconfig.json`, and `ios/Podfile`'s `pod 'FoodaiOrderingReactNative', :path => '../..'`), as those overrides only exist to resolve the local `"file:.."` parent link inside this repo.
 
@@ -120,6 +120,7 @@ If you copy `example/` out as a standalone project outside of this repository:
 
 ## 3. What the Demo Screen Shows (`src/App.tsx`)
 
+- **Session Reopen & Lifecycle Verification**: Includes `Resume Same Session` (after `Stop Session`), `Reopen (Unawaited End)` (firing unawaited `endSession(true)` followed immediately by `startSession` with the same `sessionId`), `Re-init & Reopen` (re-calling `configure()` while active and reopening the same `sessionId`), and an `Agent Response` update counter so you can verify transcript text and stream events continue rendering after close/reopen.
 - **Client Configuration & Delegate Setup**: Calls `foodOrderingClient.configure(...)` with a `FoodOrderingDelegate` implementing:
   - `handleAuthTokenRequest`: Invokes `fetchAuthToken()` from `src/config.ts`.
   - `handleOrderPrices`: Computes a stub POS subtotal, tax, and total from `request.order.items`.

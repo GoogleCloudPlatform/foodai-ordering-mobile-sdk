@@ -52,6 +52,7 @@ import com.google.android.foodorderingaiagent.models.TimeOfDayRange
 import com.google.android.foodorderingaiagent.models.Timestamp
 import com.google.android.foodorderingaiagent.models.UpdatedOrderState
 import java.lang.reflect.Proxy
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -78,6 +79,8 @@ class FoodOrderingModuleTest {
 
     var lastSessionConfig: OrderingSessionConfig? = null
     var releasedCount: Int = 0
+    var endSessionGate: CompletableDeferred<Unit>? = null
+    val lifecycleCalls = mutableListOf<String>()
 
     override suspend fun requestMicrophonePermission(context: Context): Boolean = true
 
@@ -86,11 +89,16 @@ class FoodOrderingModuleTest {
       scope: CoroutineScope,
       agentConfig: OrderingSessionConfig,
     ): Flow<OrderResponse> {
+      lifecycleCalls.add("startSession:${agentConfig.sessionId}")
       lastSessionConfig = agentConfig
       return responses
     }
 
-    override suspend fun endSession(waitUntilComplete: Boolean) {}
+    override suspend fun endSession(waitUntilComplete: Boolean) {
+      lifecycleCalls.add("endSession:start:$waitUntilComplete")
+      endSessionGate?.await()
+      lifecycleCalls.add("endSession:done:$waitUntilComplete")
+    }
 
     override fun pauseMicrophone(): OrderResponse.Error? = null
 
@@ -103,6 +111,7 @@ class FoodOrderingModuleTest {
     override fun sendCustomizedInput(input: CustomizedInput) {}
 
     override fun release() {
+      lifecycleCalls.add("release")
       releasedCount += 1
     }
   }
@@ -875,5 +884,305 @@ class FoodOrderingModuleTest {
     val failedResult = capturedHandlers.single().authTokenRequestHandler.handleAuthTokenRequest()
     assertFalse(failedResult.success)
     assertNull(failedResult.authToken)
+  }
+
+  @Test
+  fun reinitializeWhileSessionActive_resubscribesNewClientForAgentTextAndAudioLevel() = runTest {
+    val dispatcher = UnconfinedTestDispatcher(testScheduler)
+    val reactContext = Mockito.mock(ReactApplicationContext::class.java)
+    val emitted = mutableListOf<EmittedEvent>()
+    val createdClients = mutableListOf<FakeFoodOrderingNativeClient>()
+
+    val module =
+      FoodOrderingModule(
+        reactContext = reactContext,
+        mainDispatcher = dispatcher,
+        sdkConfigurer = {},
+        clientFactory = { FakeFoodOrderingNativeClient().also { createdClients.add(it) } },
+        eventSink = { name, body -> emitted.add(EmittedEvent(name, body)) },
+        delegateRequestTimeoutMs = 2_000L,
+      )
+
+    val configMap = {
+      JavaOnlyMap().apply {
+        putString("gcpProjectName", "demo-project")
+        putString("location", "global")
+        putString("brand", "demo-brand")
+      }
+    }
+
+    // Open 1: initialize + startSession on client 0.
+    module.initialize(configMap(), CapturedPromise().proxy)
+    module.startSession(
+      JavaOnlyMap().apply {
+        putString("storeId", "store-8810")
+        putString("sessionId", "sess-reopen")
+      },
+      CapturedPromise().proxy,
+    )
+    assertEquals(1, createdClients.size)
+
+    emitted.clear()
+    createdClients[0].responses.tryEmit(
+      OrderResponse.Text(agentText = "Initial reply", sessionId = "sess-reopen")
+    )
+    createdClients[0].audioLevelFlow.value = 0.5f
+    assertEquals(
+      listOf("Initial reply"),
+      emitted.filter { it.name == "onAgentText" }.map { it.body.getString("text") },
+    )
+    assertTrue(emitted.any { it.name == "onAudioLevel" && it.body.getDouble("audioLevel") == 0.5 })
+
+    // Reopen without prior endSession completing: initialize() recreates the native client.
+    val reinitPromise = CapturedPromise()
+    module.initialize(configMap(), reinitPromise.proxy)
+    assertTrue(reinitPromise.resolved)
+    assertEquals(2, createdClients.size)
+    assertEquals(1, createdClients[0].releasedCount)
+
+    val reopenStartPromise = CapturedPromise()
+    module.startSession(
+      JavaOnlyMap().apply {
+        putString("storeId", "store-8810")
+        putString("sessionId", "sess-reopen")
+      },
+      reopenStartPromise.proxy,
+    )
+    assertTrue(reopenStartPromise.resolved)
+
+    emitted.clear()
+    // Stale events on the released client must not be forwarded.
+    createdClients[0].responses.tryEmit(
+      OrderResponse.Text(agentText = "Stale old client reply", sessionId = "sess-reopen")
+    )
+    // Events on the recreated client must be delivered normally.
+    createdClients[1].responses.tryEmit(
+      OrderResponse.Text(agentText = "Reopened reply", sessionId = "sess-reopen")
+    )
+    createdClients[1].audioLevelFlow.value = 0.8f
+
+    assertEquals(
+      listOf("Reopened reply"),
+      emitted.filter { it.name == "onAgentText" }.map { it.body.getString("text") },
+    )
+    assertTrue(
+      emitted.any {
+        it.name == "onAudioLevel" && kotlin.math.abs(it.body.getDouble("audioLevel") - 0.8) < 1e-6
+      }
+    )
+  }
+
+  @Test
+  fun unawaitedEndSessionRacingWithStartSession_keepsReopenedSessionEventsAlive() = runTest {
+    val dispatcher = UnconfinedTestDispatcher(testScheduler)
+    val reactContext = Mockito.mock(ReactApplicationContext::class.java)
+    val emitted = mutableListOf<EmittedEvent>()
+    val fakeClient = FakeFoodOrderingNativeClient()
+
+    val module =
+      FoodOrderingModule(
+        reactContext = reactContext,
+        mainDispatcher = dispatcher,
+        sdkConfigurer = {},
+        clientFactory = { fakeClient },
+        eventSink = { name, body -> emitted.add(EmittedEvent(name, body)) },
+        delegateRequestTimeoutMs = 2_000L,
+      )
+
+    module.initialize(
+      JavaOnlyMap().apply {
+        putString("gcpProjectName", "demo-project")
+        putString("location", "global")
+        putString("brand", "demo-brand")
+      },
+      CapturedPromise().proxy,
+    )
+    module.startSession(
+      JavaOnlyMap().apply {
+        putString("storeId", "store-8810")
+        putString("sessionId", "sess-race")
+      },
+      CapturedPromise().proxy,
+    )
+
+    emitted.clear()
+    fakeClient.responses.tryEmit(
+      OrderResponse.Text(agentText = "First turn", sessionId = "sess-race")
+    )
+    assertEquals(
+      listOf("First turn"),
+      emitted.filter { it.name == "onAgentText" }.map { it.body.getString("text") },
+    )
+
+    // Close overlay with unawaited endSession(waitUntilComplete = true) still draining audio.
+    val endGate = CompletableDeferred<Unit>()
+    fakeClient.endSessionGate = endGate
+    val endPromise = CapturedPromise()
+    module.endSession(true, endPromise.proxy)
+    assertFalse(endPromise.resolved)
+
+    // Reopen immediately while endSession() is still suspended draining audio.
+    val reopenPromise = CapturedPromise()
+    module.startSession(
+      JavaOnlyMap().apply {
+        putString("storeId", "store-8810")
+        putString("sessionId", "sess-race")
+      },
+      reopenPromise.proxy,
+    )
+
+    // Audio finishes draining and endSession() completes.
+    endGate.complete(Unit)
+    assertTrue(endPromise.resolved)
+    assertTrue(reopenPromise.resolved)
+    assertEquals(
+      listOf(
+        "startSession:sess-race",
+        "endSession:start:true",
+        "endSession:done:true",
+        "startSession:sess-race",
+      ),
+      fakeClient.lifecycleCalls,
+    )
+
+    // Reopened session must still receive agent text and audio level events.
+    emitted.clear()
+    fakeClient.responses.tryEmit(
+      OrderResponse.Text(agentText = "Reopened turn", sessionId = "sess-race")
+    )
+    fakeClient.audioLevelFlow.value = 0.6f
+    assertEquals(
+      listOf("Reopened turn"),
+      emitted.filter { it.name == "onAgentText" }.map { it.body.getString("text") },
+    )
+    assertTrue(
+      emitted.any {
+        it.name == "onAudioLevel" && kotlin.math.abs(it.body.getDouble("audioLevel") - 0.6) < 1e-6
+      }
+    )
+  }
+
+  @Test
+  fun internalServerError_isNonTerminalAndKeepsSessionCollecting() = runTest {
+    val dispatcher = UnconfinedTestDispatcher(testScheduler)
+    val reactContext = Mockito.mock(ReactApplicationContext::class.java)
+    val emitted = mutableListOf<EmittedEvent>()
+    val fakeClient = FakeFoodOrderingNativeClient()
+
+    val module =
+      FoodOrderingModule(
+        reactContext = reactContext,
+        mainDispatcher = dispatcher,
+        sdkConfigurer = {},
+        clientFactory = { fakeClient },
+        eventSink = { name, body -> emitted.add(EmittedEvent(name, body)) },
+        delegateRequestTimeoutMs = 2_000L,
+      )
+
+    module.initialize(
+      JavaOnlyMap().apply {
+        putString("gcpProjectName", "demo-project")
+        putString("location", "global")
+        putString("brand", "demo-brand")
+      },
+      CapturedPromise().proxy,
+    )
+    module.startSession(
+      JavaOnlyMap().apply {
+        putString("storeId", "store-8810")
+        putString("sessionId", "sess-err")
+      },
+      CapturedPromise().proxy,
+    )
+
+    emitted.clear()
+    fakeClient.responses.tryEmit(
+      OrderResponse.Error.InternalServerError("sess-err", "Failed to enqueue request")
+    )
+    assertEquals(1, emitted.count { it.name == "onError" })
+    assertEquals(
+      "INTERNAL_SERVER_ERROR",
+      emitted.single { it.name == "onError" }.body.getString("code"),
+    )
+
+    // Subsequent agent text on the still-active session must continue to be delivered.
+    fakeClient.responses.tryEmit(
+      OrderResponse.Text(agentText = "Still listening", sessionId = "sess-err")
+    )
+    assertEquals(
+      listOf("Still listening"),
+      emitted.filter { it.name == "onAgentText" }.map { it.body.getString("text") },
+    )
+  }
+
+  @Test
+  fun releaseWhileEndSessionInFlight_cancelsPendingEndSessionAndAllowsFreshSession() = runTest {
+    val dispatcher = UnconfinedTestDispatcher(testScheduler)
+    val reactContext = Mockito.mock(ReactApplicationContext::class.java)
+    val emitted = mutableListOf<EmittedEvent>()
+    val createdClients = mutableListOf<FakeFoodOrderingNativeClient>()
+
+    val module =
+      FoodOrderingModule(
+        reactContext = reactContext,
+        mainDispatcher = dispatcher,
+        sdkConfigurer = {},
+        clientFactory = { FakeFoodOrderingNativeClient().also { createdClients.add(it) } },
+        eventSink = { name, body -> emitted.add(EmittedEvent(name, body)) },
+        delegateRequestTimeoutMs = 2_000L,
+      )
+
+    val configMap = {
+      JavaOnlyMap().apply {
+        putString("gcpProjectName", "demo-project")
+        putString("location", "global")
+        putString("brand", "demo-brand")
+      }
+    }
+
+    module.initialize(configMap(), CapturedPromise().proxy)
+    module.startSession(
+      JavaOnlyMap().apply {
+        putString("storeId", "store-8810")
+        putString("sessionId", "sess-rel-1")
+      },
+      CapturedPromise().proxy,
+    )
+
+    val endGate = CompletableDeferred<Unit>()
+    createdClients[0].endSessionGate = endGate
+    val endPromise = CapturedPromise()
+    module.endSession(true, endPromise.proxy)
+    assertFalse(endPromise.resolved)
+
+    val releasePromise = CapturedPromise()
+    module.release(releasePromise.proxy)
+    assertTrue(releasePromise.resolved)
+    assertEquals(1, createdClients[0].releasedCount)
+
+    // Re-initializing and starting a new session after release must succeed without hanging.
+    val reinitPromise = CapturedPromise()
+    module.initialize(configMap(), reinitPromise.proxy)
+    assertTrue(reinitPromise.resolved)
+    assertEquals(2, createdClients.size)
+
+    val startPromise = CapturedPromise()
+    module.startSession(
+      JavaOnlyMap().apply {
+        putString("storeId", "store-8810")
+        putString("sessionId", "sess-rel-2")
+      },
+      startPromise.proxy,
+    )
+    assertTrue(startPromise.resolved)
+
+    emitted.clear()
+    createdClients[1].responses.tryEmit(
+      OrderResponse.Text(agentText = "Fresh after release", sessionId = "sess-rel-2")
+    )
+    assertEquals(
+      listOf("Fresh after release"),
+      emitted.filter { it.name == "onAgentText" }.map { it.body.getString("text") },
+    )
   }
 }
