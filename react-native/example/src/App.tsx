@@ -24,6 +24,8 @@ import {
 } from 'react-native';
 import {
   type AgentEventPayload,
+  type ChannelType,
+  type DeliveryAddressValidationStatus,
   type Discount,
   type EndSession,
   type FinalizeOrderRequest,
@@ -32,6 +34,7 @@ import {
   type FoodOrderingErrorCode,
   type FoodOrderingErrorEvent,
   foodOrderingClient,
+  type FulfillmentMethod,
   type LoyaltyRequest,
   type LoyaltyResponse,
   type Money,
@@ -56,6 +59,8 @@ import {
   type SuggestedOptionsEvent,
   type TimeOfDay,
   type UpdatedOrderState,
+  type ValidateDeliveryAddressRequest,
+  type ValidateDeliveryAddressResponse,
 } from '@google-cloud/foodai-ordering-react-native';
 import { hasUnfilledPlaceholders } from './config.example';
 import { loadDemoAppConfig } from './loadConfig';
@@ -73,9 +78,11 @@ type DebugSimulationScenario =
   | 'RESTART_ORDER'
   | 'AGENT_EVENT_UNKNOWN'
   | 'REQUESTED_STORE_SELECTION'
+  | 'DELIVERY_STORE_SELECTION_FAILURE'
   | 'STORE_CLOSED'
   | 'SUGGESTED_OFFERS'
   | 'LOYALTY_IDENTIFY'
+  | 'VALIDATE_DELIVERY_ADDRESS'
   | 'ORDER_UPDATE_WITH_TIP';
 
 interface ErrorBannerState {
@@ -83,6 +90,36 @@ interface ErrorBannerState {
   readonly message: string;
   readonly guidance: string;
 }
+
+const FULFILLMENT_OPTIONS: readonly {
+  readonly value: FulfillmentMethod;
+  readonly label: string;
+}[] = [
+  { value: 'FULFILLMENT_METHOD_DRIVE_THRU', label: 'Drive-Thru' },
+  { value: 'FULFILLMENT_METHOD_PICKUP', label: 'Pickup' },
+  { value: 'FULFILLMENT_METHOD_DELIVERY', label: 'Delivery' },
+  { value: 'FULFILLMENT_METHOD_CURBSIDE', label: 'Curbside' },
+  { value: 'FULFILLMENT_METHOD_DINE_IN', label: 'Dine-In' },
+  { value: 'FULFILLMENT_METHOD_WALK_UP', label: 'Walk-Up' },
+];
+
+const DELIVERY_VALIDATION_STATUS_OPTIONS: readonly DeliveryAddressValidationStatus[] =
+  [
+    'VALIDATION_STATUS_VALID',
+    'VALIDATION_STATUS_OUT_OF_RANGE',
+    'VALIDATION_STATUS_INVALID',
+    'VALIDATION_STATUS_INCOMPLETE_ADDRESS',
+  ];
+
+const SAMPLE_USER_CUSTOM_ATTRIBUTES: Readonly<Record<string, unknown>> = {
+  favoriteStores: ['1450', '2089'],
+  favoriteOrders: [
+    {
+      displayName: 'My Usual',
+      items: ['Cherry Limeade', 'Tots'],
+    },
+  ],
+};
 
 const DEBUG_SCENARIOS: readonly {
   readonly scenario: DebugSimulationScenario;
@@ -92,9 +129,14 @@ const DEBUG_SCENARIOS: readonly {
   { scenario: 'RESTART_ORDER', label: 'Restart Order' },
   { scenario: 'AGENT_EVENT_UNKNOWN', label: 'Unknown AgentEvent' },
   { scenario: 'REQUESTED_STORE_SELECTION', label: 'Store Picker End' },
+  {
+    scenario: 'DELIVERY_STORE_SELECTION_FAILURE',
+    label: 'Delivery Store Fail',
+  },
   { scenario: 'STORE_CLOSED', label: 'Store Closed + Hours' },
   { scenario: 'SUGGESTED_OFFERS', label: 'Suggested Offers' },
-  { scenario: 'LOYALTY_IDENTIFY', label: 'Loyalty Callback' },
+  { scenario: 'LOYALTY_IDENTIFY', label: 'Loyalty + NextTier' },
+  { scenario: 'VALIDATE_DELIVERY_ADDRESS', label: 'Validate Delivery Addr' },
   { scenario: 'ORDER_UPDATE_WITH_TIP', label: 'Order + Tip' },
 ];
 
@@ -309,7 +351,37 @@ export function App(): React.JSX.Element {
   const [includeSampleLocation, setIncludeSampleLocation] = useState<boolean>(
     appConfig.sessionConfig.userInfo?.location != null
   );
+  const [includeUserCustomAttrs, setIncludeUserCustomAttrs] = useState<boolean>(
+    appConfig.sessionConfig.userInfo?.customIntegrationAttributes != null
+  );
+  const [includeNextTier, setIncludeNextTier] = useState<boolean>(true);
+  const [enableReconnectWelcomeMessage, setEnableReconnectWelcomeMessage] =
+    useState<boolean>(
+      appConfig.sessionConfig.enableReconnectWelcomeMessage ?? false
+    );
+  const [channelType, setChannelType] = useState<ChannelType>(
+    appConfig.sessionConfig.channelType ?? 'MOBILE_APP'
+  );
+  const [fulfillmentMethod, setFulfillmentMethod] = useState<FulfillmentMethod>(
+    (appConfig.sessionConfig.initialOrder?.fulfillment?.fulfillmentMethod as
+      | FulfillmentMethod
+      | undefined) ?? 'FULFILLMENT_METHOD_DRIVE_THRU'
+  );
+  const [ttsVoiceId, setTtsVoiceId] = useState<string>(
+    appConfig.sessionConfig.ttsConfig?.voiceId ?? ''
+  );
+  const [deliveryValidationStatus, setDeliveryValidationStatus] =
+    useState<DeliveryAddressValidationStatus>('VALIDATION_STATUS_VALID');
   const [isDebugPanelOpen, setIsDebugPanelOpen] = useState<boolean>(true);
+
+  const activeStoreIdRef = useRef<string>(activeStoreId);
+  activeStoreIdRef.current = activeStoreId;
+  const includeNextTierRef = useRef<boolean>(includeNextTier);
+  includeNextTierRef.current = includeNextTier;
+  const deliveryValidationStatusRef = useRef<DeliveryAddressValidationStatus>(
+    deliveryValidationStatus
+  );
+  deliveryValidationStatusRef.current = deliveryValidationStatus;
 
   const [speechTranscript, setSpeechTranscript] = useState<string>('');
   const [isTranscriptFinal, setIsTranscriptFinal] = useState<boolean>(false);
@@ -445,6 +517,18 @@ export function App(): React.JSX.Element {
         };
       }
 
+      const nextTier = includeNextTierRef.current
+        ? {
+            displayName: 'Legend',
+            amountRequired: { units: 500 },
+          }
+        : undefined;
+      if (nextTier != null) {
+        appendDelegateLog(
+          `handleLoyalty -> nextTier=${nextTier.displayName} (${nextTier.amountRequired?.units ?? 0} pts)`
+        );
+      }
+
       return {
         category: request.category,
         loyaltyMetadata: {
@@ -452,6 +536,7 @@ export function App(): React.JSX.Element {
             name: 'Alex',
             tier: 'Gold',
             loyaltyAmount: { units: 450 },
+            ...(nextTier != null ? { nextTier } : {}),
           },
           availableRewards: [
             {
@@ -464,6 +549,29 @@ export function App(): React.JSX.Element {
           appliedCodes: request.code ? [request.code] : [],
           appliedRewardIds: request.rewardIds ?? [],
         },
+      };
+    },
+
+    handleValidateDeliveryAddress: async (
+      request: ValidateDeliveryAddressRequest
+    ): Promise<ValidateDeliveryAddressResponse> => {
+      // Avoid logging raw street address lines; log coarse presence/status only.
+      const addr = request.deliveryAddress?.address;
+      const hasAddressLines = (addr?.addressLines?.length ?? 0) > 0;
+      const hasCoords = request.deliveryAddress?.coordinates != null;
+      const status = deliveryValidationStatusRef.current;
+      const validDeliveryStores =
+        status === 'VALIDATION_STATUS_VALID' ||
+        status === 'VALIDATION_STATUS_OUT_OF_RANGE'
+          ? [{ store: activeStoreIdRef.current }]
+          : [];
+      appendDelegateLog(
+        `handleValidateDeliveryAddress (lines=${hasAddressLines}, coords=${hasCoords}) -> ${status}, stores=${validDeliveryStores.length}`
+      );
+      return {
+        success: true,
+        validationStatus: status,
+        validDeliveryStores,
       };
     },
 
@@ -605,6 +713,12 @@ export function App(): React.JSX.Element {
   const buildSessionConfig = useCallback(
     (reuseSessionId?: string): OrderingSessionConfig => {
       const baseSession = appConfig.sessionConfig;
+      const trimmedVoiceId = ttsVoiceId.trim();
+      const customAttrs = includeUserCustomAttrs
+        ? (baseSession.userInfo?.customIntegrationAttributes ?? {
+            ...SAMPLE_USER_CUSTOM_ATTRIBUTES,
+          })
+        : undefined;
       return {
         ...baseSession,
         storeId: activeStoreId,
@@ -619,21 +733,53 @@ export function App(): React.JSX.Element {
                 captureTime: { seconds: Math.floor(Date.now() / 1000) },
               })
             : undefined,
+          customIntegrationAttributes: customAttrs,
+        },
+        initialOrder: {
+          items: baseSession.initialOrder?.items ?? [],
+          ...baseSession.initialOrder,
+          fulfillment: {
+            ...baseSession.initialOrder?.fulfillment,
+            fulfillmentMethod,
+          },
         },
         featureGate: {
           ...baseSession.featureGate,
           storeSelectionEnabled,
           offersAndLoyaltyEnabled,
         },
+        ...(trimmedVoiceId !== ''
+          ? { ttsConfig: { voiceId: trimmedVoiceId } }
+          : { ttsConfig: undefined }),
+        channelType,
+        enableReconnectWelcomeMessage,
       };
     },
     [
       activeStoreId,
       appConfig.sessionConfig,
+      channelType,
+      enableReconnectWelcomeMessage,
+      fulfillmentMethod,
       includeSampleLocation,
+      includeUserCustomAttrs,
       offersAndLoyaltyEnabled,
       storeSelectionEnabled,
+      ttsVoiceId,
     ]
+  );
+
+  const logSessionConfigSummary = useCallback(
+    (config: OrderingSessionConfig): void => {
+      const attrKeys = config.userInfo?.customIntegrationAttributes
+        ? Object.keys(config.userInfo.customIntegrationAttributes).join(',')
+        : 'none';
+      const voice = config.ttsConfig?.voiceId ?? 'default';
+      appendDelegateLog(
+        `startSession: channel=${config.channelType ?? 'MOBILE_APP'}, fulfillment=${config.initialOrder?.fulfillment?.fulfillmentMethod ?? 'UNSPECIFIED'}, reconnectWelcome=${Boolean(config.enableReconnectWelcomeMessage)}, ttsVoice=${voice}, userAttrs=[${attrKeys}]`
+      );
+    },
+    [appendDelegateLog]
   );
 
   /**
@@ -667,16 +813,22 @@ export function App(): React.JSX.Element {
           appendDelegateLog(`Resuming session ${reuseSessionId}...`);
         }
 
-        const startedId = await foodOrderingClient.startSession(
-          buildSessionConfig(reuseSessionId)
-        );
+        const nextConfig = buildSessionConfig(reuseSessionId);
+        logSessionConfigSummary(nextConfig);
+        const startedId = await foodOrderingClient.startSession(nextConfig);
         setSessionId(startedId);
       } catch (err: unknown) {
         setLifecycleState('IDLE');
         setErrorBanner(parseThrownError(err));
       }
     },
-    [appendDelegateLog, buildSessionConfig, configureSdk, isConfigured]
+    [
+      appendDelegateLog,
+      buildSessionConfig,
+      configureSdk,
+      isConfigured,
+      logSessionConfigSummary,
+    ]
   );
 
   /**
@@ -700,15 +852,20 @@ export function App(): React.JSX.Element {
     );
     try {
       void foodOrderingClient.endSession(true);
-      const startedId = await foodOrderingClient.startSession(
-        buildSessionConfig(currentId)
-      );
+      const nextConfig = buildSessionConfig(currentId);
+      logSessionConfigSummary(nextConfig);
+      const startedId = await foodOrderingClient.startSession(nextConfig);
       setSessionId(startedId);
     } catch (err: unknown) {
       setLifecycleState('IDLE');
       setErrorBanner(parseThrownError(err));
     }
-  }, [appendDelegateLog, buildSessionConfig, sessionId]);
+  }, [
+    appendDelegateLog,
+    buildSessionConfig,
+    logSessionConfigSummary,
+    sessionId,
+  ]);
 
   /**
    * Exercises re-calling `configure()` / `initialize()` while a session is active
@@ -731,15 +888,21 @@ export function App(): React.JSX.Element {
     );
     try {
       await configureSdk();
-      const startedId = await foodOrderingClient.startSession(
-        buildSessionConfig(currentId)
-      );
+      const nextConfig = buildSessionConfig(currentId);
+      logSessionConfigSummary(nextConfig);
+      const startedId = await foodOrderingClient.startSession(nextConfig);
       setSessionId(startedId);
     } catch (err: unknown) {
       setLifecycleState('IDLE');
       setErrorBanner(parseThrownError(err));
     }
-  }, [appendDelegateLog, buildSessionConfig, configureSdk, sessionId]);
+  }, [
+    appendDelegateLog,
+    buildSessionConfig,
+    configureSdk,
+    logSessionConfigSummary,
+    sessionId,
+  ]);
 
   /**
    * Ends the current ordering session after draining any buffered agent audio.
@@ -842,6 +1005,18 @@ export function App(): React.JSX.Element {
             });
             break;
 
+          case 'DELIVERY_STORE_SELECTION_FAILURE':
+            handleSessionEndedEvent({
+              sessionId: debugSessionId,
+              endSession: {
+                type: 'DELIVERY_STORE_SELECTION_FAILURE',
+                reason: 'No delivering store available for customer address.',
+                agentResponse:
+                  'Sorry, we could not find a store that delivers to that address.',
+              },
+            });
+            break;
+
           case 'STORE_CLOSED': {
             const schedule: StoreSchedule = {
               days: ['MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY'],
@@ -936,6 +1111,22 @@ export function App(): React.JSX.Element {
             break;
           }
 
+          case 'VALIDATE_DELIVERY_ADDRESS': {
+            await delegateRef.current.handleValidateDeliveryAddress?.({
+              deliveryAddress: {
+                address: {
+                  regionCode: 'US',
+                  postalCode: '94043',
+                  administrativeArea: 'CA',
+                  locality: 'Mountain View',
+                  addressLines: ['1600 Amphitheatre Pkwy'],
+                },
+                coordinates: { latitude: 37.422, longitude: -122.084 },
+              },
+            });
+            break;
+          }
+
           case 'ORDER_UPDATE_WITH_TIP': {
             const sampleItem: OrderItem = {
               uid: 'item-uid-1',
@@ -948,7 +1139,7 @@ export function App(): React.JSX.Element {
             const sampleOrder: Order = {
               items: [sampleItem],
               fulfillment: {
-                fulfillmentMethod: 'FULFILLMENT_METHOD_DRIVE_THRU',
+                fulfillmentMethod,
                 createTime: { seconds: 1_762_272_000, nanos: 0 },
               },
               priceInfo: {
@@ -988,6 +1179,7 @@ export function App(): React.JSX.Element {
     [
       appendDelegateLog,
       currentOrder,
+      fulfillmentMethod,
       handleAgentEventReceived,
       handleOrderUpdateEvent,
       handleSessionEndedEvent,
@@ -1183,64 +1375,219 @@ export function App(): React.JSX.Element {
           </Text>
 
           {!isSessionActiveOrConnecting ? (
-            <View style={styles.chipsContainer}>
-              <Pressable
-                style={[
-                  styles.togglePill,
-                  storeSelectionEnabled ? styles.togglePillActive : null,
-                ]}
-                onPress={() => {
-                  setStoreSelectionEnabled((prev) => !prev);
-                }}
-              >
-                <Text
+            <>
+              <View style={styles.chipsContainer}>
+                <Pressable
                   style={[
-                    styles.togglePillText,
-                    storeSelectionEnabled ? styles.togglePillTextActive : null,
+                    styles.togglePill,
+                    storeSelectionEnabled ? styles.togglePillActive : null,
                   ]}
+                  onPress={() => {
+                    setStoreSelectionEnabled((prev) => !prev);
+                  }}
                 >
-                  Store Selection: {storeSelectionEnabled ? 'ON' : 'OFF'}
-                </Text>
-              </Pressable>
-              <Pressable
-                style={[
-                  styles.togglePill,
-                  offersAndLoyaltyEnabled ? styles.togglePillActive : null,
-                ]}
-                onPress={() => {
-                  setOffersAndLoyaltyEnabled((prev) => !prev);
-                }}
-              >
-                <Text
+                  <Text
+                    style={[
+                      styles.togglePillText,
+                      storeSelectionEnabled
+                        ? styles.togglePillTextActive
+                        : null,
+                    ]}
+                  >
+                    Store Selection: {storeSelectionEnabled ? 'ON' : 'OFF'}
+                  </Text>
+                </Pressable>
+                <Pressable
                   style={[
-                    styles.togglePillText,
-                    offersAndLoyaltyEnabled
-                      ? styles.togglePillTextActive
+                    styles.togglePill,
+                    offersAndLoyaltyEnabled ? styles.togglePillActive : null,
+                  ]}
+                  onPress={() => {
+                    setOffersAndLoyaltyEnabled((prev) => !prev);
+                  }}
+                >
+                  <Text
+                    style={[
+                      styles.togglePillText,
+                      offersAndLoyaltyEnabled
+                        ? styles.togglePillTextActive
+                        : null,
+                    ]}
+                  >
+                    Offers &amp; Loyalty: {offersAndLoyaltyEnabled ? 'ON' : 'OFF'}
+                  </Text>
+                </Pressable>
+                <Pressable
+                  style={[
+                    styles.togglePill,
+                    includeSampleLocation ? styles.togglePillActive : null,
+                  ]}
+                  onPress={() => {
+                    setIncludeSampleLocation((prev) => !prev);
+                  }}
+                >
+                  <Text
+                    style={[
+                      styles.togglePillText,
+                      includeSampleLocation
+                        ? styles.togglePillTextActive
+                        : null,
+                    ]}
+                  >
+                    User Location: {includeSampleLocation ? 'ON' : 'OFF'}
+                  </Text>
+                </Pressable>
+                <Pressable
+                  style={[
+                    styles.togglePill,
+                    includeUserCustomAttrs ? styles.togglePillActive : null,
+                  ]}
+                  onPress={() => {
+                    setIncludeUserCustomAttrs((prev) => !prev);
+                  }}
+                >
+                  <Text
+                    style={[
+                      styles.togglePillText,
+                      includeUserCustomAttrs
+                        ? styles.togglePillTextActive
+                        : null,
+                    ]}
+                  >
+                    User Custom Attrs: {includeUserCustomAttrs ? 'ON' : 'OFF'}
+                  </Text>
+                </Pressable>
+                <Pressable
+                  style={[
+                    styles.togglePill,
+                    includeNextTier ? styles.togglePillActive : null,
+                  ]}
+                  onPress={() => {
+                    setIncludeNextTier((prev) => !prev);
+                  }}
+                >
+                  <Text
+                    style={[
+                      styles.togglePillText,
+                      includeNextTier ? styles.togglePillTextActive : null,
+                    ]}
+                  >
+                    Loyalty Next Tier: {includeNextTier ? 'ON' : 'OFF'}
+                  </Text>
+                </Pressable>
+                <Pressable
+                  style={[
+                    styles.togglePill,
+                    enableReconnectWelcomeMessage
+                      ? styles.togglePillActive
                       : null,
                   ]}
+                  onPress={() => {
+                    setEnableReconnectWelcomeMessage((prev) => !prev);
+                  }}
                 >
-                  Offers & Loyalty: {offersAndLoyaltyEnabled ? 'ON' : 'OFF'}
-                </Text>
-              </Pressable>
-              <Pressable
-                style={[
-                  styles.togglePill,
-                  includeSampleLocation ? styles.togglePillActive : null,
-                ]}
-                onPress={() => {
-                  setIncludeSampleLocation((prev) => !prev);
-                }}
-              >
-                <Text
+                  <Text
+                    style={[
+                      styles.togglePillText,
+                      enableReconnectWelcomeMessage
+                        ? styles.togglePillTextActive
+                        : null,
+                    ]}
+                  >
+                    Reconnect Welcome:{' '}
+                    {enableReconnectWelcomeMessage ? 'ON' : 'OFF'}
+                  </Text>
+                </Pressable>
+                <Pressable
                   style={[
-                    styles.togglePillText,
-                    includeSampleLocation ? styles.togglePillTextActive : null,
+                    styles.togglePill,
+                    channelType === 'VEHICLE_APP'
+                      ? styles.togglePillActive
+                      : null,
                   ]}
+                  onPress={() => {
+                    setChannelType((prev) =>
+                      prev === 'MOBILE_APP' ? 'VEHICLE_APP' : 'MOBILE_APP'
+                    );
+                  }}
                 >
-                  User Location: {includeSampleLocation ? 'ON' : 'OFF'}
-                </Text>
-              </Pressable>
-            </View>
+                  <Text
+                    style={[
+                      styles.togglePillText,
+                      channelType === 'VEHICLE_APP'
+                        ? styles.togglePillTextActive
+                        : null,
+                    ]}
+                  >
+                    Channel: {channelType}
+                  </Text>
+                </Pressable>
+                <Pressable
+                  style={[styles.togglePill, styles.togglePillActive]}
+                  onPress={() => {
+                    setDeliveryValidationStatus((prev) => {
+                      const idx =
+                        DELIVERY_VALIDATION_STATUS_OPTIONS.indexOf(prev);
+                      return (
+                        DELIVERY_VALIDATION_STATUS_OPTIONS[
+                          (idx + 1) % DELIVERY_VALIDATION_STATUS_OPTIONS.length
+                        ] ?? 'VALIDATION_STATUS_VALID'
+                      );
+                    });
+                  }}
+                >
+                  <Text
+                    style={[styles.togglePillText, styles.togglePillTextActive]}
+                  >
+                    Addr Check:{' '}
+                    {deliveryValidationStatus.replace('VALIDATION_STATUS_', '')}
+                  </Text>
+                </Pressable>
+              </View>
+
+              <Text style={[styles.label, styles.topSpacing]}>
+                Initial Fulfillment Method
+              </Text>
+              <View style={styles.chipsContainer}>
+                {FULFILLMENT_OPTIONS.map((opt) => {
+                  const selected = fulfillmentMethod === opt.value;
+                  return (
+                    <Pressable
+                      key={opt.value}
+                      style={[
+                        styles.togglePill,
+                        selected ? styles.togglePillActive : null,
+                      ]}
+                      onPress={() => {
+                        setFulfillmentMethod(opt.value);
+                      }}
+                    >
+                      <Text
+                        style={[
+                          styles.togglePillText,
+                          selected ? styles.togglePillTextActive : null,
+                        ]}
+                      >
+                        {opt.label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+
+              <Text style={[styles.label, styles.topSpacing]}>
+                TTS Voice ID Override (optional)
+              </Text>
+              <TextInput
+                style={[styles.textInput, styles.ttsInput]}
+                value={ttsVoiceId}
+                onChangeText={setTtsVoiceId}
+                autoCapitalize="none"
+                autoCorrect={false}
+                placeholder="Leave blank for channel default TTS voice"
+                placeholderTextColor="#6b7280"
+              />
+            </>
           ) : null}
 
           {endSessionInfo != null ? (
@@ -1266,6 +1613,12 @@ export function App(): React.JSX.Element {
               {endSessionInfo.type === 'REQUESTED_STORE_SELECTION' ? (
                 <Text style={styles.metaText}>
                   Action: Present native/RN store picker UI to choose a store.
+                </Text>
+              ) : null}
+              {endSessionInfo.type === 'DELIVERY_STORE_SELECTION_FAILURE' ? (
+                <Text style={styles.metaText}>
+                  Action: No delivering store found; prompt customer to change
+                  address or switch fulfillment.
                 </Text>
               ) : null}
             </View>
@@ -1631,12 +1984,24 @@ export function App(): React.JSX.Element {
           {orderState?.detailedMessage ? (
             <Text style={styles.metaText}>{orderState.detailedMessage}</Text>
           ) : null}
+          {currentOrder?.fulfillment?.fulfillmentMethod ? (
+            <Text style={styles.metaText}>
+              Fulfillment: {currentOrder.fulfillment.fulfillmentMethod}
+            </Text>
+          ) : null}
           {loyaltyCustomer != null ? (
             <Text style={styles.loyaltyMemberText}>
               Loyalty Member: {loyaltyCustomer.name ?? 'Signed In'}
               {loyaltyCustomer.tier ? ` (${loyaltyCustomer.tier})` : ''}
               {loyaltyCustomer.loyaltyAmount
                 ? ` • ${loyaltyCustomer.loyaltyAmount.units} pts`
+                : ''}
+              {loyaltyCustomer.nextTier != null
+                ? ` • Next: ${loyaltyCustomer.nextTier.displayName ?? 'Tier'}${
+                    loyaltyCustomer.nextTier.amountRequired != null
+                      ? ` (${loyaltyCustomer.nextTier.amountRequired.units} pts needed)`
+                      : ''
+                  }`
                 : ''}
             </Text>
           ) : null}
@@ -1740,7 +2105,7 @@ export function App(): React.JSX.Element {
           <View style={styles.card}>
             <View style={styles.rowBetween}>
               <Text style={styles.cardTitle}>
-                Simulate 0.7.0 Events (Debug)
+                Simulate Events (Debug)
               </Text>
               <Pressable
                 style={styles.debugToggleButton}
@@ -1756,7 +2121,7 @@ export function App(): React.JSX.Element {
             {isDebugPanelOpen ? (
               <>
                 <Text style={styles.metaText}>
-                  Simulate synthetic 0.7.0 event payloads and delegate callbacks
+                  Simulate synthetic SDK event payloads and delegate callbacks
                   locally without a live backend connection:
                 </Text>
                 <View style={styles.chipsContainer}>
@@ -1993,6 +2358,10 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     fontSize: 14,
     color: '#111827',
+  },
+  ttsInput: {
+    flex: 0,
+    marginTop: 6,
   },
   sendButton: {
     backgroundColor: '#2563eb',

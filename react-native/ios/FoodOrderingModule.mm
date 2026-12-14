@@ -80,6 +80,8 @@ RCT_EXPORT_MODULE(FoodOrderingModule)
     [self emitOnOrderStatusRequested:body];
   } else if ([eventName isEqualToString:@"onLoyaltyRequested"]) {
     [self emitOnLoyaltyRequested:body];
+  } else if ([eventName isEqualToString:@"onValidateDeliveryAddressRequested"]) {
+    [self emitOnValidateDeliveryAddressRequested:body];
   }
 }
 
@@ -119,6 +121,11 @@ RCT_EXPORT_MODULE(FoodOrderingModule)
 - (void)respondToLoyalty:(NSString *)requestId
                 response:(NSDictionary *)response {
   [_swiftImpl respondToLoyalty:requestId response:response];
+}
+
+- (void)respondToValidateDeliveryAddress:(NSString *)requestId
+                                response:(NSDictionary *)response {
+  [_swiftImpl respondToValidateDeliveryAddress:requestId response:response];
 }
 
 - (void)rejectDelegateRequest:(NSString *)requestId

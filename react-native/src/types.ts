@@ -248,18 +248,61 @@ export interface LoyaltyResponse {
 }
 
 /**
+ * A delivery address validation request dispatched by the ordering agent to the host application.
+ * Aligned with Android `ValidateDeliveryAddressRequest` and iOS `ValidateDeliveryAddressRequest`.
+ */
+export interface ValidateDeliveryAddressRequest {
+  /** The delivery address to validate. */
+  deliveryAddress?: DeliveryAddress;
+}
+
+/**
+ * A store that can deliver to the validated delivery address.
+ * Aligned with Android `ValidDeliveryStore` and iOS `ValidDeliveryStore`.
+ */
+export interface ValidDeliveryStore {
+  /**
+   * The delivering store ID (e.g., `"1450"`) or full store resource name in the format
+   * `projects/{project}/locations/{location}/brands/{brand}/stores/{store}`.
+   * Bare store IDs are automatically resolved by the native SDKs using the configured
+   * project, location, and brand.
+   */
+  store: string;
+}
+
+/**
+ * Client response returned for a `ValidateDeliveryAddressRequest`.
+ * Aligned with Android `ValidateDeliveryAddressResponse` and iOS `ValidateDeliveryAddressResponse`.
+ */
+export interface ValidateDeliveryAddressResponse {
+  /** Whether the validation request completed without error. */
+  success: boolean;
+  /** The validation status of the delivery address. */
+  validationStatus?: DeliveryAddressValidationStatus | string;
+  /**
+   * Stores that can deliver to the address. Populated when a valid delivery store is
+   * resolved (including when switching from a national menu) or when the current store
+   * is out of range. Only the first entry is used by the server.
+   */
+  validDeliveryStores?: ValidDeliveryStore[];
+}
+
+/**
  * Boundary delegate interface between `FoodOrderingClient` and the React Native host application.
  *
  * Mirrors iOS `FoodOrderingClientDelegate` and Android `FoodOrderingClient` handler interfaces
  * (`FoodOrderingClientAuthTokenRequestHandler`, `FoodOrderingClientFinalizeOrderHandler`,
  * `FoodOrderingClientSubmitOrderHandler`, `FoodOrderingClientOrderPricesHandler`,
- * `FoodOrderingClientOrderStatusHandler`, and `FoodOrderingClientLoyaltyHandler`).
+ * `FoodOrderingClientOrderStatusHandler`, `FoodOrderingClientLoyaltyHandler`, and
+ * `FoodOrderingClientValidateDeliveryAddressHandler`).
  *
  * If an optional client execution callback (`handleFinalizeOrder`, `handleOrderPrices`,
- * `handleSubmitOrder`, `handleOrderStatus`, or `handleLoyalty`) is omitted, both Android and iOS
- * bridges send the standard default `ClientExecutionResult` (`finalizeOrder` defaults from
- * `sessionConfig.userInfo.paymentInfo`, `submitOrder`/`orderPrices`/`orderStatus` respond with
- * `success: false`, and `handleLoyalty` reports an unregistered-handler status).
+ * `handleSubmitOrder`, `handleOrderStatus`, `handleLoyalty`, or
+ * `handleValidateDeliveryAddress`) is omitted, both Android and iOS bridges send the standard
+ * default `ClientExecutionResult` (`finalizeOrder` defaults from
+ * `sessionConfig.userInfo.paymentInfo`, `submitOrder`/`orderPrices`/`orderStatus`/
+ * `validateDeliveryAddress` respond with `success: false`, and `handleLoyalty` reports an
+ * unregistered-handler status).
  */
 export interface FoodOrderingDelegate {
   /**
@@ -296,6 +339,14 @@ export interface FoodOrderingDelegate {
   handleLoyalty?(request: LoyaltyRequest): Promise<LoyaltyResponse>;
 
   /**
+   * Handles a request to validate a customer's delivery address against delivery
+   * zones and eligible stores.
+   */
+  handleValidateDeliveryAddress?(
+    request: ValidateDeliveryAddressRequest
+  ): Promise<ValidateDeliveryAddressResponse>;
+
+  /**
    * Handles updates to the normalized microphone audio level in the range `0.0..1.0`.
    */
   handleAudioLevel?(audioLevel: number): void;
@@ -326,12 +377,31 @@ export interface FoodOrderingClientConfig {
   logLevel?: LogLevel;
   /**
    * Delegate handling auth token requests (`handleAuthTokenRequest`), client execution
-   * requests (`finalizeOrder`, `orderPrices`, `submitOrder`, `orderStatus`, `loyalty`),
-   * audio levels, and session events. May be supplied here or registered before
-   * `startSession()` via `foodOrderingClient.setDelegate(delegate)`.
+   * requests (`finalizeOrder`, `orderPrices`, `submitOrder`, `orderStatus`, `loyalty`,
+   * `validateDeliveryAddress`), audio levels, and session events. May be supplied here or
+   * registered before `startSession()` via `foodOrderingClient.setDelegate(delegate)`.
    */
   delegate?: FoodOrderingDelegate;
 }
+
+/**
+ * Configuration for text-to-speech synthesis for a session.
+ * Aligned with Android `TtsConfig` and iOS `TTSConfig`.
+ */
+export interface TtsConfig {
+  /** The ID of the voice to use. */
+  voiceId?: string;
+}
+
+/** Alias matching iOS `TTSConfig`. */
+export type TTSConfig = TtsConfig;
+
+/**
+ * The type of channel used for agent communication.
+ * Aligned with Android `ChannelType` (`MOBILE_APP`, `VEHICLE_APP`) and iOS `ChannelType`
+ * (`.mobileApp`, `.vehicleApp`).
+ */
+export type ChannelType = 'MOBILE_APP' | 'VEHICLE_APP';
 
 /**
  * Session-level configuration settings used to start a food ordering session.
@@ -351,7 +421,7 @@ export interface OrderingSessionConfig {
   sessionId?: string;
   /** Optional daypart identifier (e.g., `"breakfast"`, `"lunch"`, `"dinner"`). */
   daypartId?: string;
-  /** Optional user profile, loyalty, payment, device location, and saved delivery address info. */
+  /** Optional user profile, loyalty, payment, device location, saved delivery address, and custom attributes. */
   userInfo?: UserInfo;
   /** Optional initial cart/order state when starting or resuming a session. */
   initialOrder?: Order;
@@ -361,6 +431,21 @@ export interface OrderingSessionConfig {
   featureGates?: FeatureGates;
   /** Optional initial text utterance to kick off the conversation. */
   initialUtterance?: string;
+  /**
+   * Configuration for text-to-speech synthesis for the session. Takes precedence over
+   * the channel configuration's TTS settings.
+   */
+  ttsConfig?: TtsConfig;
+  /**
+   * The type of channel used for agent communication. Defaults to `'MOBILE_APP'`.
+   */
+  channelType?: ChannelType;
+  /**
+   * Whether to play the welcome message when reconnecting to an existing session.
+   * Defaults to `false`. Ignored if `initialUtterance` is set or welcome messages are
+   * disabled for the brand.
+   */
+  enableReconnectWelcomeMessage?: boolean;
 }
 
 /**
@@ -463,6 +548,7 @@ export type FulfillmentMethod =
   | 'FULFILLMENT_METHOD_DRIVE_THRU'
   | 'FULFILLMENT_METHOD_DELIVERY'
   | 'FULFILLMENT_METHOD_CURBSIDE'
+  | 'FULFILLMENT_METHOD_WALK_UP'
   | 'UNKNOWN';
 
 /**
@@ -584,6 +670,13 @@ export interface UserInfo {
   savedDeliveryAddress?: DeliveryAddress;
   /** Current or last-known geographic location of the user's device. */
   location?: UserLocation;
+  /**
+   * Arbitrary partner-specific metadata associated with the user (for example,
+   * customer favorites or profile attributes that do not map to typed fields on
+   * `UserInfo`) for downstream custom integrations. Must not contain authentication
+   * or payment credentials.
+   */
+  customIntegrationAttributes?: Record<string, unknown>;
 }
 
 /**
@@ -679,12 +772,33 @@ export interface AppliedOffer {
 }
 
 /**
+ * Details about the next loyalty tier a customer can reach.
+ * Aligned with Android `CustomerInformation.NextTier` and iOS `CustomerInformation.NextTier`.
+ */
+export interface NextTier {
+  /** Display name of the next loyalty tier (for example, `"Legend"` or `"Gold"`). */
+  displayName?: string;
+  /**
+   * Additional loyalty amount (for example, points or balance) required to reach
+   * the next tier. Must be non-negative; an explicit `0` indicates the threshold
+   * has been met.
+   */
+  amountRequired?: LoyaltyAmount;
+}
+
+/**
  * Loyalty program customer profile details.
+ * Aligned with Android `CustomerInformation` and iOS `CustomerInformation`.
  */
 export interface CustomerInformation {
   name?: string;
   loyaltyAmount?: LoyaltyAmount;
   tier?: string;
+  /**
+   * Next loyalty tier the customer can reach. Omit when the customer is already at
+   * the highest loyalty tier.
+   */
+  nextTier?: NextTier;
 }
 
 /**
@@ -864,6 +978,7 @@ export type SessionEndType =
   | 'REQUESTED_ORDER_STATUS'
   | 'STORE_CLOSED'
   | 'REQUESTED_STORE_SELECTION'
+  | 'DELIVERY_STORE_SELECTION_FAILURE'
   | 'UNKNOWN';
 
 /**

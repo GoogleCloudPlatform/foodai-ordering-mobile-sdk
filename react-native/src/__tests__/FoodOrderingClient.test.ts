@@ -22,6 +22,7 @@ interface MockNativeModule {
   respondToOrderPrices: jest.Mock<void, [string, unknown]>;
   respondToOrderStatus: jest.Mock<void, [string, unknown]>;
   respondToLoyalty: jest.Mock<void, [string, unknown]>;
+  respondToValidateDeliveryAddress: jest.Mock<void, [string, unknown]>;
   rejectDelegateRequest: jest.Mock<void, [string, string]>;
   requestMicrophonePermission: jest.Mock<Promise<boolean>, []>;
   startSession: jest.Mock<Promise<string>, [unknown]>;
@@ -83,6 +84,7 @@ jest.mock('../NativeFoodOrdering', () => {
     'onOrderPricesRequested',
     'onOrderStatusRequested',
     'onLoyaltyRequested',
+    'onValidateDeliveryAddressRequested',
   ] as const;
 
   const listenerBuckets = new Map<string, Set<Listener>>();
@@ -115,6 +117,7 @@ jest.mock('../NativeFoodOrdering', () => {
     respondToOrderPrices: jest.fn(),
     respondToOrderStatus: jest.fn(),
     respondToLoyalty: jest.fn(),
+    respondToValidateDeliveryAddress: jest.fn(),
     rejectDelegateRequest: jest.fn(),
     requestMicrophonePermission: jest.fn().mockResolvedValue(true),
     startSession: jest.fn().mockResolvedValue('mock-session-070'),
@@ -160,6 +163,7 @@ import {
   type OrderUpdateEvent,
   type SessionEndedEvent,
   type SuggestedOptionsEvent,
+  type ValidateDeliveryAddressRequest,
 } from '../index';
 
 const mockNative = NativeFoodOrdering as unknown as MockNativeModule;
@@ -754,5 +758,240 @@ describe('FoodOrderingClient (0.7.0)', () => {
 
     await expect(client.requestMicrophonePermission()).resolves.toBe(false);
     expect(mockNative.requestMicrophonePermission).not.toHaveBeenCalled();
+  });
+
+  it('forwards 0.7.3 session config fields (ttsConfig, channelType, enableReconnectWelcomeMessage, WALK_UP, userInfo.customIntegrationAttributes)', async () => {
+    client.setDelegate({
+      handleAuthTokenRequest: async () => 'tok-073',
+    });
+
+    await client.startSession({
+      storeId: 'store-8810',
+      sessionId: 'sess-073',
+      ttsConfig: { voiceId: 'en-US-Chirp3-HD-Aoede' },
+      channelType: 'VEHICLE_APP',
+      enableReconnectWelcomeMessage: true,
+      userInfo: {
+        preferredName: 'Alex',
+        customIntegrationAttributes: {
+          favoriteStores: ['1450', '2089'],
+          favoriteOrders: [{ displayName: 'My Usual', seconds: 42 }],
+          units: 'keep-raw',
+          optionalNote: null,
+        },
+      },
+      initialOrder: {
+        items: [],
+        fulfillment: {
+          fulfillmentMethod: 'FULFILLMENT_METHOD_WALK_UP',
+        },
+      },
+    });
+
+    expect(mockNative.startSession).toHaveBeenCalledWith({
+      storeId: 'store-8810',
+      sessionId: 'sess-073',
+      ttsConfig: { voiceId: 'en-US-Chirp3-HD-Aoede' },
+      channelType: 'VEHICLE_APP',
+      enableReconnectWelcomeMessage: true,
+      userInfo: {
+        preferredName: 'Alex',
+        customIntegrationAttributes: {
+          favoriteStores: ['1450', '2089'],
+          favoriteOrders: [{ displayName: 'My Usual', seconds: 42 }],
+          units: 'keep-raw',
+          optionalNote: null,
+        },
+      },
+      initialOrder: {
+        items: [],
+        fulfillment: {
+          fulfillmentMethod: 'FULFILLMENT_METHOD_WALK_UP',
+        },
+      },
+    });
+  });
+
+  it('round-trips CustomerInformation.nextTier (including string units normalization) and DELIVERY_STORE_SELECTION_FAILURE', async () => {
+    const orderUpdates: OrderUpdateEvent[] = [];
+    const endedEvents: SessionEndedEvent[] = [];
+    client.onOrderUpdate((e) => orderUpdates.push(e));
+    client.onSessionEnded((e) => endedEvents.push(e));
+
+    client.setDelegate({
+      handleAuthTokenRequest: async () => 'tok',
+      handleLoyalty: async (request) => ({
+        category: request.category,
+        loyaltyMetadata: {
+          customer: {
+            name: 'Alex',
+            tier: 'Gold',
+            loyaltyAmount: { units: 450 },
+            nextTier: {
+              displayName: 'Legend',
+              amountRequired: { units: 500 },
+            },
+          },
+        },
+      }),
+    });
+
+    await mockNative.__emit('onLoyaltyRequested', {
+      requestId: 'req-next-tier',
+      request: {
+        category: 'LOYALTY_ACTION_CATEGORY_IDENTIFY_CUSTOMER',
+      },
+    });
+    expect(mockNative.respondToLoyalty).toHaveBeenLastCalledWith(
+      'req-next-tier',
+      {
+        category: 'LOYALTY_ACTION_CATEGORY_IDENTIFY_CUSTOMER',
+        loyaltyMetadata: {
+          customer: {
+            name: 'Alex',
+            tier: 'Gold',
+            loyaltyAmount: { units: 450 },
+            nextTier: {
+              displayName: 'Legend',
+              amountRequired: { units: 500 },
+            },
+          },
+        },
+      }
+    );
+
+    // Simulate iOS Codable string-encoded units on CustomerInformation.nextTier
+    await mockNative.__emit('onOrderUpdate', {
+      sessionId: 'sess-073',
+      updatedOrderState: {
+        items: [],
+        changed: true,
+        status: 'SUCCEEDED',
+        detailedMessage: '',
+      },
+      order: {
+        items: [],
+        fulfillment: {
+          fulfillmentMethod: 'FULFILLMENT_METHOD_WALK_UP',
+        },
+        metadata: {
+          loyaltyMetadata: {
+            customer: {
+              name: 'Alex',
+              tier: 'Gold',
+              loyaltyAmount: { units: '450' },
+              nextTier: {
+                displayName: 'Legend',
+                amountRequired: { units: '500' },
+              },
+            },
+          },
+        },
+      },
+    });
+
+    const customer = orderUpdates[0]?.order?.metadata?.loyaltyMetadata?.customer;
+    expect(customer?.loyaltyAmount?.units).toBe(450);
+    expect(customer?.nextTier).toEqual({
+      displayName: 'Legend',
+      amountRequired: { units: 500 },
+    });
+    expect(orderUpdates[0]?.order?.fulfillment?.fulfillmentMethod).toBe(
+      'FULFILLMENT_METHOD_WALK_UP'
+    );
+
+    await mockNative.__emit('onSessionEnded', {
+      sessionId: 'sess-073',
+      endSession: {
+        type: 'DELIVERY_STORE_SELECTION_FAILURE',
+        reason: 'No delivering store available.',
+      },
+    });
+    expect(endedEvents[0]?.endSession.type).toBe(
+      'DELIVERY_STORE_SELECTION_FAILURE'
+    );
+  });
+
+  it('bridges handleValidateDeliveryAddress for omitted handler, mid-session setDelegate, and thrown errors', async () => {
+    await client.initialize({
+      gcpProjectName: 'demo-project',
+      location: 'global',
+      brand: 'demo-brand',
+    });
+
+    // 1. Omitted handler responds with { __unhandled: true }
+    client.setDelegate({
+      handleAuthTokenRequest: async () => 'tok',
+    });
+    await mockNative.__emit('onValidateDeliveryAddressRequested', {
+      requestId: 'val-unhandled',
+      request: {
+        deliveryAddress: {
+          address: { postalCode: '94043' },
+        },
+      },
+    });
+    expect(
+      mockNative.respondToValidateDeliveryAddress
+    ).toHaveBeenLastCalledWith('val-unhandled', { __unhandled: true });
+
+    // 2. Mid-session handler registration works immediately
+    const receivedRequests: ValidateDeliveryAddressRequest[] = [];
+    client.setDelegate({
+      handleAuthTokenRequest: async () => 'tok',
+      handleValidateDeliveryAddress: async (request) => {
+        receivedRequests.push(request);
+        if (request.deliveryAddress?.address?.postalCode === '00000') {
+          throw new Error('Geocoder unavailable');
+        }
+        return {
+          success: true,
+          validationStatus: 'VALIDATION_STATUS_VALID',
+          validDeliveryStores: [{ store: '1450' }],
+        };
+      },
+    });
+
+    await mockNative.__emit('onValidateDeliveryAddressRequested', {
+      requestId: 'val-ok',
+      request: {
+        deliveryAddress: {
+          address: {
+            regionCode: 'US',
+            postalCode: '94043',
+            locality: 'Mountain View',
+            addressLines: ['1600 Amphitheatre Pkwy'],
+          },
+          coordinates: { latitude: 37.422, longitude: -122.084 },
+        },
+      },
+    });
+    expect(receivedRequests).toHaveLength(1);
+    expect(receivedRequests[0]?.deliveryAddress?.address?.postalCode).toBe(
+      '94043'
+    );
+    expect(
+      mockNative.respondToValidateDeliveryAddress
+    ).toHaveBeenLastCalledWith('val-ok', {
+      success: true,
+      validationStatus: 'VALIDATION_STATUS_VALID',
+      validDeliveryStores: [{ store: '1450' }],
+    });
+
+    // 3. Thrown error -> { __error: true, errorMessage }
+    await mockNative.__emit('onValidateDeliveryAddressRequested', {
+      requestId: 'val-err',
+      request: {
+        deliveryAddress: {
+          address: { postalCode: '00000' },
+        },
+      },
+    });
+    expect(
+      mockNative.respondToValidateDeliveryAddress
+    ).toHaveBeenLastCalledWith('val-err', {
+      __error: true,
+      errorMessage: 'Geocoder unavailable',
+    });
   });
 });

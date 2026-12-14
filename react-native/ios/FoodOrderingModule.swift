@@ -82,10 +82,13 @@ private final class DefaultFoodOrderingClientController: FoodOrderingClientContr
   }
 }
 
-/// Minimal `FoodOrderingClientDelegate` conformer that intentionally leaves `handleLoyalty`
-/// unimplemented so `FoodOrderingSwiftImpl` can delegate to the SDK's default unregistered-handler
-/// fallback when no JavaScript `handleLoyalty` callback is provided.
-private final class UnimplementedLoyaltyFallbackDelegate: FoodOrderingClientDelegate, Sendable {
+/// Minimal `FoodOrderingClientDelegate` conformer that intentionally leaves optional handlers
+/// (`handleLoyalty`, `handleValidateDeliveryAddress`) unimplemented so `FoodOrderingSwiftImpl`
+/// can delegate to the SDK's default unregistered-handler fallbacks when no JavaScript callback is
+/// provided.
+private final class UnimplementedOptionalHandlersFallbackDelegate:
+  FoodOrderingClientDelegate, Sendable
+{
   func handleAuthTokenRequest() async -> Result<FoodOrderingClientAuthToken, Error> {
     .failure(NSError(domain: "FoodOrderingModule", code: -1))
   }
@@ -236,6 +239,11 @@ public final class FoodOrderingSwiftImpl:
     completePendingRequest(requestId: requestId as String, result: .success(response))
   }
 
+  @objc(respondToValidateDeliveryAddress:response:)
+  public func respondToValidateDeliveryAddress(_ requestId: NSString, response: NSDictionary) {
+    completePendingRequest(requestId: requestId as String, result: .success(response))
+  }
+
   @objc(rejectDelegateRequest:errorMessage:)
   public func rejectDelegateRequest(_ requestId: NSString, errorMessage: NSString) {
     completePendingRequest(
@@ -287,6 +295,12 @@ public final class FoodOrderingSwiftImpl:
     let featureGate = featureGateDict.flatMap {
       decodeModel(FeatureGates.self, from: $0)
     }
+    let ttsConfig = (configDict["ttsConfig"] as? NSDictionary).map { dict in
+      TTSConfig(voiceID: (dict["voiceId"] as? String) ?? (dict["voiceID"] as? String))
+    }
+    let channelType = parseChannelType(configDict["channelType"] as? String)
+    let enableReconnectWelcomeMessage =
+      (configDict["enableReconnectWelcomeMessage"] as? Bool) ?? false
 
     let sessionConfig = OrderingSessionConfig(
       sessionID: resolvedSessionId,
@@ -295,7 +309,10 @@ public final class FoodOrderingSwiftImpl:
       userInfo: userInfo,
       initialOrder: initialOrder,
       featureGate: featureGate,
-      initialUtterance: initialUtterance
+      initialUtterance: initialUtterance,
+      ttsConfig: ttsConfig,
+      channelType: channelType,
+      enableReconnectWelcomeMessage: enableReconnectWelcomeMessage
     )
 
     clientController.setDelegate(self)
@@ -529,7 +546,7 @@ public final class FoodOrderingSwiftImpl:
     switch responseResult {
     case .success(let dict):
       if (dict["__unhandled"] as? Bool) == true {
-        return await UnimplementedLoyaltyFallbackDelegate().handleLoyalty(request: request)
+        return await UnimplementedOptionalHandlersFallbackDelegate().handleLoyalty(request: request)
       }
       if (dict["__error"] as? Bool) == true {
         let message = (dict["errorMessage"] as? String) ?? "Loyalty handler failed."
@@ -541,7 +558,39 @@ public final class FoodOrderingSwiftImpl:
       return .success(decoded)
     case .failure(let error):
       if isUnimplementedDelegateError(error) {
-        return await UnimplementedLoyaltyFallbackDelegate().handleLoyalty(request: request)
+        return await UnimplementedOptionalHandlersFallbackDelegate().handleLoyalty(request: request)
+      }
+      return .failure(error)
+    }
+  }
+
+  public func handleValidateDeliveryAddress(
+    request: ValidateDeliveryAddressRequest
+  ) async -> Result<ValidateDeliveryAddressResponse, Error> {
+    let payload = encodeToDictionary(request) ?? [:]
+    let responseResult = await sendDelegateRequest(
+      eventName: "onValidateDeliveryAddressRequested",
+      requestPayload: payload
+    )
+    switch responseResult {
+    case .success(let dict):
+      if (dict["__unhandled"] as? Bool) == true {
+        return await UnimplementedOptionalHandlersFallbackDelegate()
+          .handleValidateDeliveryAddress(request: request)
+      }
+      if (dict["__error"] as? Bool) == true {
+        let message =
+          (dict["errorMessage"] as? String) ?? "Validate delivery address handler failed."
+        return .failure(BridgeError.delegateError(message))
+      }
+      guard let decoded = decodeModel(ValidateDeliveryAddressResponse.self, from: dict) else {
+        return .success(ValidateDeliveryAddressResponse(success: false))
+      }
+      return .success(decoded)
+    case .failure(let error):
+      if isUnimplementedDelegateError(error) {
+        return await UnimplementedOptionalHandlersFallbackDelegate()
+          .handleValidateDeliveryAddress(request: request)
       }
       return .failure(error)
     }
@@ -735,6 +784,21 @@ public final class FoodOrderingSwiftImpl:
     )
   }
 
+  private func parseChannelType(_ rawValue: String?) -> ChannelType {
+    guard
+      let normalized = rawValue?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),
+      !normalized.isEmpty
+    else {
+      return .mobileApp
+    }
+    switch normalized {
+    case "VEHICLE_APP", "CHANNEL_TYPE_VEHICLE_APP", "VEHICLEAPP":
+      return .vehicleApp
+    default:
+      return .mobileApp
+    }
+  }
+
   private func parseLogLevel(_ rawValue: String?) -> LogLevel {
     switch rawValue?.uppercased() {
     case "DEBUG":
@@ -913,6 +977,8 @@ public final class FoodOrderingSwiftImpl:
       return "STORE_CLOSED"
     case .requestedStoreSelection:
       return "REQUESTED_STORE_SELECTION"
+    case .deliveryStoreSelectionFailure:
+      return "DELIVERY_STORE_SELECTION_FAILURE"
     case .unknown:
       return "UNKNOWN"
     @unknown default:

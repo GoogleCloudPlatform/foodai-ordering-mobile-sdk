@@ -34,8 +34,8 @@ let package = Package(
         // Targets can depend on other targets in this package and products from dependencies.
         .binaryTarget(
             name: "foodai_orderingagent",
-            url: "https://dl.google.com/food-ordering-ai-agent/v0.7.1/foodai_orderingagent_xcframework/foodai_orderingagent_xcframework.xcframework.zip",
-            checksum: "37f92379b8cd46835eb6381f6a217f6753241cc471c12be4cec954351f634a79"
+            url: "https://dl.google.com/food-ordering-ai-agent/v0.7.3/foodai_orderingagent_xcframework/foodai_orderingagent_xcframework.xcframework.zip",
+            checksum: "a9037f6772384aa422f693d885f6c3bd428ecc76b0fb257b0ac98aaccc487adf"
         )
     ]
 )

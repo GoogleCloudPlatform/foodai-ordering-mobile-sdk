@@ -5,6 +5,53 @@ All notable changes to the Google Cloud Food Ordering AI Agent Mobile SDKs — *
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.3] - 2026-12-14
+
+### iOS
+
+#### Added
+- **Delivery Address Validation (`handleValidateDeliveryAddress`)**: Added `FoodOrderingClientDelegate.handleValidateDeliveryAddress(request:)`, `ValidateDeliveryAddressRequest`, `ValidateDeliveryAddressResponse`, and `ValidDeliveryStore` (with automatic bare store-ID resolution and a default `success: false` fallback when unimplemented).
+- **`DELIVERY_STORE_SELECTION_FAILURE` Session End Type**: Added `OrderResponse.SessionEndedType.deliveryStoreSelectionFailure` (and WebView `EndType.deliveryStoreSelectionFailure`) when no delivering store can serve the customer's delivery address.
+- **Session TTS, Channel & Reconnect Controls**:
+  - Added `TTSConfig(voiceID:)` and `OrderingSessionConfig.ttsConfig` to override the channel's default text-to-speech voice per session.
+  - Added `ChannelType` (`.mobileApp`, `.vehicleApp`) on `OrderingSessionConfig` (default `.mobileApp`).
+  - Added `OrderingSessionConfig.enableReconnectWelcomeMessage` (`Bool = false`) to optionally replay the greeting when reconnecting to an existing session.
+- **Walk-Up Fulfillment**: Added `FulfillmentMethod.walkUp` (`"FULFILLMENT_METHOD_WALK_UP"`).
+- **User Custom Integration Attributes**: Added optional `UserInfo.customIntegrationAttributes: [String: AnyCodable]?` with `Codable` and protobuf support for passing partner-specific user metadata at session start.
+- **Loyalty Next Tier Progress**: Added `CustomerInformation.NextTier` (`displayName`, `amountRequired`) and optional `CustomerInformation.nextTier` with `Codable` and bidirectional protobuf support.
+- **WebView `OrderingAgent` Additions**: Exposed `voiceTitle` configuration, `setStoreData` / `initialStoreData`, and a change-store delegate callback.
+
+#### Fixed
+- **WebView Voice Teardown**: Disconnected voice and stopped audio reliably on `OrderingAgent` teardown while holding a background task during disconnect.
+
+### Android
+
+#### Added
+- **Delivery Address Validation (`handleValidateDeliveryAddress`)**: Added `FoodOrderingClientValidateDeliveryAddressHandler`, `ValidateDeliveryAddressRequest`, `ValidateDeliveryAddressResponse`, and `ValidDeliveryStore` (with automatic bare store-ID resolution and a default `success = false` fallback when unimplemented).
+- **`DELIVERY_STORE_SELECTION_FAILURE` Session End Type**: Added `EndType.DELIVERY_STORE_SELECTION_FAILURE` (and WebView `FoodEndType.DELIVERY_STORE_SELECTION_FAILURE`) when no delivering store can serve the customer's delivery address.
+- **Session TTS, Channel & Reconnect Controls**:
+  - Added `TtsConfig(voiceId)` and `OrderingSessionConfig.ttsConfig` to override the channel's default text-to-speech voice per session.
+  - Added `ChannelType` (`MOBILE_APP`, `VEHICLE_APP`) on `OrderingSessionConfig` (default `ChannelType.MOBILE_APP`).
+  - Added `OrderingSessionConfig.enableReconnectWelcomeMessage` (`Boolean = false`) to optionally replay the greeting when reconnecting to an existing session.
+- **Walk-Up Fulfillment**: Added `FulfillmentMethod.WALK_UP` (`"FULFILLMENT_METHOD_WALK_UP"`).
+- **User Custom Integration Attributes**: Added `UserInfo.customIntegrationAttributes: Map<String, Any?> = emptyMap()` for passing partner-specific user metadata at session start.
+- **Loyalty Next Tier Progress**: Added `CustomerInformation.NextTier` (`displayName`, `amountRequired`) and optional `CustomerInformation.nextTier` with Moshi serialization, bidirectional protobuf conversion, and consumer R8 keep rules.
+- **WebView `OrderingAgent` Additions**: Exposed `voiceTitle` configuration, `setStoreData` / `initialStoreData`, and `changeStoreHandler`.
+
+### React Native
+
+#### Added
+- **Delivery Address Validation (`handleValidateDeliveryAddress`)**: Added `FoodOrderingDelegate.handleValidateDeliveryAddress?(request: ValidateDeliveryAddressRequest): Promise<ValidateDeliveryAddressResponse>`, `ValidateDeliveryAddressRequest`, `ValidateDeliveryAddressResponse`, and `ValidDeliveryStore` across TypeScript types, TurboModule Codegen (`onValidateDeliveryAddressRequested` / `respondToValidateDeliveryAddress`), Android (`FoodOrderingModule.kt`), and iOS (`FoodOrderingModule.swift` / `FoodOrderingModule.mm`).
+- **`DELIVERY_STORE_SELECTION_FAILURE` Session End Type**: Added `'DELIVERY_STORE_SELECTION_FAILURE'` to `SessionEndType` and bridged `OrderResponse.SessionEndedType.deliveryStoreSelectionFailure` on iOS (`mapSessionEndType`) and `EndType.DELIVERY_STORE_SELECTION_FAILURE` on Android.
+- **Session TTS, Channel & Reconnect Controls**: Added `TtsConfig` (`TTSConfig`), `ChannelType` (`'MOBILE_APP' | 'VEHICLE_APP'`), and `OrderingSessionConfig.{ttsConfig, channelType, enableReconnectWelcomeMessage}` across TypeScript, Android, and iOS bridges.
+- **Walk-Up Fulfillment**: Added `'FULFILLMENT_METHOD_WALK_UP'` to `FulfillmentMethod` and mapped `"FULFILLMENT_METHOD_WALK_UP"` / `"WALK_UP"` in `FoodOrderingModule.kt` (alongside native iOS `Codable` support).
+- **User Custom Integration Attributes**: Added `UserInfo.customIntegrationAttributes?: Record<string, unknown>` across TypeScript, Android (`FoodOrderingModule.kt`), and iOS (`UserInfo` `Codable`), preserving arbitrary partner map keys untouched.
+- **Loyalty Next Tier Progress**: Added `NextTier` (`displayName`, `amountRequired`) and `CustomerInformation.nextTier` across TypeScript, Android (`FoodOrderingModule.kt`), and iOS (`CustomerInformation` `Codable`), normalizing string-encoded `amountRequired.units` on iOS into JavaScript numbers.
+
+#### Changed
+- **Native SDK Dependencies**: Updated native Android (`com.google.android.foodorderingaiagent:foodorderingaiagent:0.7.3`) and iOS (`foodai_orderingagent.xcframework` `v0.7.3`) defaults in `android/build.gradle`, `FoodaiOrderingReactNative.podspec`, `scripts/fetch-ios-sdk.sh`, and `example/`.
+- **Sample App End-to-End Test Controls**: Updated `react-native/example/src/App.tsx` with interactive pre-session controls for `ttsConfig.voiceId`, `channelType`, `enableReconnectWelcomeMessage`, initial `FulfillmentMethod` (including `Walk-Up`), `userInfo.customIntegrationAttributes`, `CustomerInformation.nextTier`, and `handleValidateDeliveryAddress` response status, plus live UI display and debug simulation scenarios for all `0.7.3` additions.
+
 ## [0.7.2] - 2026-12-10
 
 ### React Native

@@ -16,7 +16,7 @@
 
 # Food AI Ordering React Native SDK — Sample App (`example/`)
 
-Minimal single-screen React Native (`0.83`, New Architecture) sample application demonstrating how to integrate `@google-cloud/foodai-ordering-react-native` (`file:..`) `v0.7.2` on Android and iOS (targeting native Android and iOS SDKs `v0.7.1`).
+Minimal single-screen React Native (`0.83`, New Architecture) sample application demonstrating how to integrate `@google-cloud/foodai-ordering-react-native` (`file:..`) `v0.7.3` on Android and iOS (targeting native Android and iOS SDKs `v0.7.3`).
 
 ---
 
@@ -77,7 +77,7 @@ React Native `0.83`'s Android build requires **JDK 17** (newer JDKs such as JDK 
 export JAVA_HOME=$(/usr/libexec/java_home -v 17)
 ```
 
-The sample app's [`android/build.gradle`](./android/build.gradle) sets `minSdkVersion = 24` (`compileSdkVersion = 36`, `targetSdkVersion = 36`, `kotlinVersion = "2.1.20"`, `foodAiAndroidSdkVersion = "0.7.1"`) and configures the public `https://us-maven.pkg.dev/food-ai-prod-services/android-sdk` Maven repository (no authentication credentials required). Starting in `0.7.0`, `coreLibraryDesugaringEnabled` is no longer required in `android/app/build.gradle`:
+The sample app's [`android/build.gradle`](./android/build.gradle) sets `minSdkVersion = 24` (`compileSdkVersion = 36`, `targetSdkVersion = 36`, `kotlinVersion = "2.1.20"`, `foodAiAndroidSdkVersion = "0.7.3"`) and configures the public `https://us-maven.pkg.dev/food-ai-prod-services/android-sdk` Maven repository (no authentication credentials required). Starting in `0.7.0`, `coreLibraryDesugaringEnabled` is no longer required in `android/app/build.gradle`:
 
 ```bash
 npm run android
@@ -85,7 +85,7 @@ npm run android
 
 ### Run on iOS
 
-Run `cd ios && pod install` explicitly before running `npm run ios` (`automaticPodsInstallation` is omitted from `react-native.config.js` so CocoaPods errors are not hidden by `run-ios`). The sample app's [`ios/Podfile`](./ios/Podfile) targets `min_ios_version_supported` (iOS `15.1+`), links `FoodaiOrderingReactNative` from `../..`, and runs `../../scripts/fetch-ios-sdk.sh` in `pre_install` to ensure `foodai_orderingagent.xcframework` (`v0.7.1`) is downloaded from `https://dl.google.com/food-ordering-ai-agent/` and any stale cached version is replaced:
+Run `cd ios && pod install` explicitly before running `npm run ios` (`automaticPodsInstallation` is omitted from `react-native.config.js` so CocoaPods errors are not hidden by `run-ios`). The sample app's [`ios/Podfile`](./ios/Podfile) targets `min_ios_version_supported` (iOS `15.1+`), links `FoodaiOrderingReactNative` from `../..`, and runs `../../scripts/fetch-ios-sdk.sh` in `pre_install` to ensure `foodai_orderingagent.xcframework` (`v0.7.3`) is downloaded from `https://dl.google.com/food-ordering-ai-agent/` and any stale cached version is replaced:
 
 ```bash
 cd ios && pod install && cd ..
@@ -94,10 +94,10 @@ npm run ios
 
 #### Troubleshooting Stale iOS XCFramework or Xcode Caches
 
-If Xcode reports missing `0.7.1` types or enum cases after upgrading from an earlier SDK version, verify the cached XCFramework slice version and clean `Pods`, `build`, and `DerivedData`:
+If Xcode reports missing `0.7.3` types or enum cases after upgrading from an earlier SDK version, verify the cached XCFramework slice version and clean `Pods`, `build`, and `DerivedData`:
 
 ```bash
-# Check cached XCFramework version (expected: "0.7.1"):
+# Check cached XCFramework version (expected: "0.7.3"):
 plutil -p ../ios/Frameworks/foodai_orderingagent.xcframework/ios-arm64/foodai_orderingagent.framework/Info.plist | grep CFBundleShortVersionString
 
 # Re-fetch XCFramework and clean Pods + Xcode build caches:
@@ -112,7 +112,7 @@ If you copy `example/` out as a standalone project outside of this repository:
 
 1. Replace `"@google-cloud/foodai-ordering-react-native": "file:.."` in `package.json` by installing the GitHub Release tarball:
    ```bash
-   npm install https://github.com/GoogleCloudPlatform/foodai-ordering-mobile-sdk/releases/download/v0.7.2/google-cloud-foodai-ordering-react-native-0.7.2.tgz
+   npm install https://github.com/GoogleCloudPlatform/foodai-ordering-mobile-sdk/releases/download/v0.7.3/google-cloud-foodai-ordering-react-native-0.7.3.tgz
    ```
 2. Replace `metro.config.js` and `react-native.config.js` with the standard React Native defaults (or remove the `..` parent-directory overrides in `metro.config.js`, `react-native.config.js`, `tsconfig.json`, and `ios/Podfile`'s `pod 'FoodaiOrderingReactNative', :path => '../..'`), as those overrides only exist to resolve the local `"file:.."` parent link inside this repo.
 
@@ -127,12 +127,14 @@ If you copy `example/` out as a standalone project outside of this repository:
   - `handleFinalizeOrder`: Returns `{ paymentFlowEnabled: true, paymentInfo: { paymentMethod: 'PAYMENT_METHOD_CREDIT_CARD', creditCardLastFourDigits: '4242' } }` (general `PaymentInfo` never includes a CVV field).
   - `handleSubmitOrder`: Reads `request.paymentInfo` (`SubmitOrderPaymentInfo`, the only payment type carrying `creditCardCvv`) and `request.tip`, logs redacted payment metadata without echoing raw CVVs, and returns `{ success: true, estimatedReadyDuration: { seconds: 300 }, externalOrderId: 'DEMO-POS-1001' }`.
   - `handleOrderStatus`: Returns `{ success: true }`.
-  - `handleLoyalty`: Handles `LoyaltyRequest` categories (`IDENTIFY_CUSTOMER`, `ADD_CODE`, `ADD_REWARD`, `REDEEM_POINTS`, `REMOVE_LOYALTY`) while redacting customer identifiers in UI logs, returning sample `LoyaltyMetadata` with customer tier/points and a redeemable `LoyaltyReward`.
+  - `handleLoyalty`: Handles `LoyaltyRequest` categories (`IDENTIFY_CUSTOMER`, `ADD_CODE`, `ADD_REWARD`, `REDEEM_POINTS`, `REMOVE_LOYALTY`) while redacting customer identifiers in UI logs, returning sample `LoyaltyMetadata` with customer tier/points, optional `customer.nextTier` (`Legend`, `500` pts), and a redeemable `LoyaltyReward`.
+  - `handleValidateDeliveryAddress`: Handles delivery address validation requests with redacted logging and returns the configured `DeliveryAddressValidationStatus` and `validDeliveryStores`.
   - `handleAudioLevel`: Updates the live microphone input level bar (`0–100%`).
-- **Session Lifecycle, Feature Gate Toggles & Store Selection**:
-  - Interactive toggles (when idle) for `storeSelectionEnabled`, `offersAndLoyaltyEnabled`, and attaching a sample `UserLocation` (`userInfo.location`).
+- **Session Lifecycle, `0.7.3` Config Controls & Store Selection**:
+  - Interactive pre-session controls (when idle) for `storeSelectionEnabled`, `offersAndLoyaltyEnabled`, `userInfo.location`, `userInfo.customIntegrationAttributes`, `CustomerInformation.nextTier`, `enableReconnectWelcomeMessage`, `channelType` (`MOBILE_APP` / `VEHICLE_APP`), `handleValidateDeliveryAddress` test status, initial `FulfillmentMethod` (`Drive-Thru`, `Pickup`, `Delivery`, `Curbside`, `Dine-In`, `Walk-Up`), and optional `ttsConfig.voiceId` override.
+  - Logs a concise `startSession` config summary to the Delegate & Event Log so you can confirm every property sent across the bridge.
   - Tracks mid-session `agentEvent` (`STORE_CHANGE`, `RESTART_ORDER`, `UNKNOWN`) and updates the active store header dynamically.
-  - Displays `endSession.storeSchedule` operating hours on `STORE_CLOSED` and store-picker guidance on `REQUESTED_STORE_SELECTION`.
+  - Displays `endSession.storeSchedule` operating hours on `STORE_CLOSED`, store-picker guidance on `REQUESTED_STORE_SELECTION`, and delivery-failure guidance on `DELIVERY_STORE_SELECTION_FAILURE`.
 - **Conversation, Suggested Options & Suggested Offers**: Shows real-time speech transcripts, agent responses, text utterance input, and clickable rows/chips for `suggestedOffers` (`LoyaltyReward` and `Discount`), `suggestedItems`, `suggestedModifiers`, and `suggestedActions`.
-- **Live Cart (`Order` / `UpdatedOrderState`)**: Renders current line items, nested modifiers, signed-in loyalty customer summary, and subtotal/discount/tax/tip/total pricing.
-- **`__DEV__` Debug Simulation Panel**: In debug builds (`__DEV__`), provides one-tap buttons (`Store Change`, `Restart Order`, `Unknown AgentEvent`, `Store Picker End`, `Store Closed + Hours`, `Suggested Offers`, `Loyalty Callback`, and `Order + Tip`) feeding synthetic typed `0.7.0` payloads directly into the sample app's event and `handleLoyalty` delegate handlers without a live backend connection.
+- **Live Cart (`Order` / `UpdatedOrderState`)**: Renders current line items, nested modifiers, active fulfillment method, signed-in loyalty customer summary (including `nextTier` progress), and subtotal/discount/tax/tip/total pricing.
+- **`__DEV__` Debug Simulation Panel**: In debug builds (`__DEV__`), provides one-tap buttons (`Store Change`, `Restart Order`, `Unknown AgentEvent`, `Store Picker End`, `Delivery Store Fail`, `Store Closed + Hours`, `Suggested Offers`, `Loyalty + NextTier`, `Validate Delivery Addr`, and `Order + Tip`) feeding synthetic typed payloads directly into the sample app's event and delegate handlers without a live backend connection.

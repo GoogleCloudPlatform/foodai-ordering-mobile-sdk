@@ -80,6 +80,11 @@ export const DEMO_APP_CONFIG: DemoAppConfig = {
       //   coordinates: { latitude: 37.422, longitude: -122.084 },
       //   captureTime: { seconds: Math.floor(Date.now() / 1000) },
       // },
+      // Optional: Partner-specific user metadata (e.g., customer favorites):
+      // customIntegrationAttributes: {
+      //   favoriteStores: ['1450', '2089'],
+      //   favoriteOrders: [{ displayName: 'My Usual', items: ['Cherry Limeade'] }],
+      // },
       // Note: General PaymentInfo never carries a CVV field; creditCardCvv is
       // only provided on SubmitOrderPaymentInfo during handleSubmitOrder.
       paymentInfo: {
@@ -95,9 +100,15 @@ export const DEMO_APP_CONFIG: DemoAppConfig = {
     initialOrder: {
       items: [],
       fulfillment: {
+        // Supports DRIVE_THRU, PICKUP, DELIVERY, CURBSIDE, DINE_IN, and WALK_UP.
         fulfillmentMethod: 'FULFILLMENT_METHOD_DRIVE_THRU',
       },
     },
+    // Optional: Override channel TTS voice, set channelType ('MOBILE_APP' | 'VEHICLE_APP'),
+    // or replay the welcome message when reconnecting to an existing session:
+    // ttsConfig: { voiceId: '<YOUR_VOICE_ID>' },
+    channelType: 'MOBILE_APP',
+    enableReconnectWelcomeMessage: false,
     featureGate: {
       updatedOrderStateEnabled: true,
       revampedPaymentFlowEnabled: true,
