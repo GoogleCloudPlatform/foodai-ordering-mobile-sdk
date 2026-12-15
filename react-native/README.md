@@ -16,9 +16,9 @@
 
 # Google Cloud Food Ordering AI Agent — React Native SDK (`@google-cloud/foodai-ordering-react-native`)
 
-The `@google-cloud/foodai-ordering-react-native` plugin provides a unified TypeScript and React Native interface over the native **Google Cloud Food Ordering AI Agent** headless mobile SDKs (`v0.7.1`) for Android (`com.google.android.foodorderingaiagent:foodorderingaiagent`) and iOS (`foodai_orderingagent.xcframework`).
+The `@google-cloud/foodai-ordering-react-native` plugin provides a unified TypeScript and React Native interface over the native **Google Cloud Food Ordering AI Agent** headless mobile SDKs (`v0.7.3`) for Android (`com.google.android.foodorderingaiagent:foodorderingaiagent`) and iOS (`foodai_orderingagent.xcframework`).
 
-It handles low-latency bidirectional gRPC streaming, native acoustic echo cancellation (AEC), voice activity detection (VAD), real-time speech transcripts, agent audio playback, client execution delegates (`finalizeOrder`, `orderPrices`, `submitOrder`, `orderStatus`, `loyalty`, and `authTokenRequest`), conversational store selection, promotional offers, and structured cart state synchronization (`Order` / `UpdatedOrderState`) while letting your React Native application own 100% of the UI.
+It handles low-latency bidirectional gRPC streaming, native acoustic echo cancellation (AEC), voice activity detection (VAD), real-time speech transcripts, agent audio playback, client execution delegates (`finalizeOrder`, `orderPrices`, `submitOrder`, `orderStatus`, `loyalty`, `validateDeliveryAddress`, and `authTokenRequest`), conversational store selection, promotional offers, and structured cart state synchronization (`Order` / `UpdatedOrderState`) while letting your React Native application own 100% of the UI.
 
 ---
 
@@ -44,7 +44,7 @@ Built for **React Native `>=0.76.0` (New Architecture / TurboModules + Codegen `
 │    extends NativeFoodOrderingSpec   │ │  extends NativeFoodOrderingSpec   │
 │  com.google.android.foodordering    │ │       foodai_orderingagent        │
 │    aiagent.FoodOrderingClient       │ │     FoodOrderingClient.shared     │
-│    (AAR: foodorderingaiagent 0.7.1) │ │     (XCFramework: v0.7.1)         │
+│    (AAR: foodorderingaiagent 0.7.3) │ │     (XCFramework: v0.7.3)         │
 └─────────────────────────────────────┘ └───────────────────────────────────┘
 ```
 
@@ -55,7 +55,7 @@ Built for **React Native `>=0.76.0` (New Architecture / TurboModules + Codegen `
 ### Option A: Install from GitHub Release Tarball
 
 ```bash
-npm install https://github.com/GoogleCloudPlatform/foodai-ordering-mobile-sdk/releases/download/v0.7.2/google-cloud-foodai-ordering-react-native-0.7.2.tgz
+npm install https://github.com/GoogleCloudPlatform/foodai-ordering-mobile-sdk/releases/download/v0.7.3/google-cloud-foodai-ordering-react-native-0.7.3.tgz
 ```
 
 ### Option B: Install from npm (when published)
@@ -72,14 +72,14 @@ npm install @google-cloud/foodai-ordering-react-native
 
 1. **JDK 17 Requirement**: Ensure `JAVA_HOME` points to **JDK 17** before running Gradle / `npm run android` (on macOS: `export JAVA_HOME=$(/usr/libexec/java_home -v 17)`).
 
-2. **Configure `android/build.gradle`**: In your host application's root `android/build.gradle`, ensure `minSdkVersion` is at least **`24`** and add the public Food AI Android SDK Maven repository (`https://us-maven.pkg.dev/food-ai-prod-services/android-sdk`) so Gradle can resolve `com.google.android.foodorderingaiagent:foodorderingaiagent:0.7.1` and its transitive dependencies (no authentication plugin or credentials required):
+2. **Configure `android/build.gradle`**: In your host application's root `android/build.gradle`, ensure `minSdkVersion` is at least **`24`** and add the public Food AI Android SDK Maven repository (`https://us-maven.pkg.dev/food-ai-prod-services/android-sdk`) so Gradle can resolve `com.google.android.foodorderingaiagent:foodorderingaiagent:0.7.3` and its transitive dependencies (no authentication plugin or credentials required):
    ```groovy
    buildscript {
      ext {
        minSdkVersion = 24
        compileSdkVersion = 36
        targetSdkVersion = 36
-       foodAiAndroidSdkVersion = "0.7.1"
+       foodAiAndroidSdkVersion = "0.7.3"
      }
    }
 
@@ -103,7 +103,7 @@ npm install @google-cloud/foodai-ordering-react-native
    platform :ios, min_ios_version_supported
    ```
 
-2. **Install CocoaPods**: Run `pod install` inside your `ios/` directory. `FoodaiOrderingReactNative.podspec` (`s.prepare_command` -> `scripts/fetch-ios-sdk.sh`) automatically downloads `foodai_orderingagent.xcframework` (`v0.7.1`) from `https://dl.google.com/food-ordering-ai-agent/` when missing or when a cached framework's version differs from `0.7.1` (you can also invoke `npx foodai-fetch-ios-sdk` manually at any time).
+2. **Install CocoaPods**: Run `pod install` inside your `ios/` directory. `FoodaiOrderingReactNative.podspec` (`s.prepare_command` -> `scripts/fetch-ios-sdk.sh`) automatically downloads `foodai_orderingagent.xcframework` (`v0.7.3`) from `https://dl.google.com/food-ordering-ai-agent/` when missing or when a cached framework's version differs from `0.7.3` (you can also invoke `npx foodai-fetch-ios-sdk` manually at any time).
    ```bash
    cd ios && pod install && cd ..
    ```
@@ -116,7 +116,7 @@ npm install @google-cloud/foodai-ordering-react-native
 
 4. **Upgrading / Stale XCFramework Troubleshooting**: If Xcode reports missing symbols or enum cases after upgrading `@google-cloud/foodai-ordering-react-native`, verify the cached `CFBundleShortVersionString` and clear stale CocoaPods and Xcode module caches:
    ```bash
-   # 1. Inspect the cached XCFramework slice version (expected: "0.7.1"):
+   # 1. Inspect the cached XCFramework slice version (expected: "0.7.3"):
    plutil -p node_modules/@google-cloud/foodai-ordering-react-native/ios/Frameworks/foodai_orderingagent.xcframework/ios-arm64/foodai_orderingagent.framework/Info.plist | grep CFBundleShortVersionString
 
    # 2. Force a clean re-fetch and clear Pods + DerivedData caches:
@@ -151,7 +151,7 @@ npm install @google-cloud/foodai-ordering-react-native
 
 The host application implements `FoodOrderingDelegate` and registers it via `foodOrderingClient.setDelegate(delegate)` (or passes `delegate` directly in `foodOrderingClient.initialize({ ..., delegate })`). Call `foodOrderingClient.initialize(...)` (or its alias `configure(...)`) **once at application startup**, and `await foodOrderingClient.endSession(...)` before starting or reopening a session.
 
-Whenever the Food Ordering AI Agent requests an auth token or invokes a client execution callback (`finalizeOrder`, `orderPrices`, `submitOrder`, `orderStatus`, or `loyalty`), the plugin invokes your async TypeScript delegate method and returns the response to the ordering stream. If an optional callback is omitted, the SDK uses `sessionConfig.userInfo.paymentInfo` for `finalizeOrder`, `{ success: false }` for `orderPrices`, `submitOrder`, and `orderStatus`, and the native SDK's unregistered-handler response for `handleLoyalty`.
+Whenever the Food Ordering AI Agent requests an auth token or invokes a client execution callback (`finalizeOrder`, `orderPrices`, `submitOrder`, `orderStatus`, `loyalty`, or `validateDeliveryAddress`), the plugin invokes your async TypeScript delegate method and returns the response to the ordering stream. If an optional callback is omitted, the SDK uses `sessionConfig.userInfo.paymentInfo` for `finalizeOrder`, `{ success: false }` for `orderPrices`, `submitOrder`, `orderStatus`, and `validateDeliveryAddress`, and the native SDK's unregistered-handler response for `handleLoyalty`.
 
 ```tsx
 // Copyright 2026 Google LLC
@@ -414,7 +414,8 @@ export function VoiceOrderingScreen(): React.JSX.Element {
 | `handleOrderPrices?(request)` | `OrderPricesRequest` (`{ order }`) | `Promise<OrderPricesResponse>` | Called when the agent requests subtotal, tax, discount, fees, tip, and total price calculation (`{ success, orderPriceInfo }`). Defaults to `{ success: false }` if omitted. |
 | `handleSubmitOrder?(request)` | `SubmitOrderRequest` (`{ paymentInfo?: SubmitOrderPaymentInfo, loyaltyInfo, tip }`) | `Promise<SubmitOrderResponse>` | Called when the agent requests to submit the order to the POS (`{ success, estimatedReadyDuration, externalOrderId }`), where `SubmitOrderPaymentInfo` is the only payment model carrying `creditCardCvv`. Defaults to `{ success: false }` if omitted. |
 | `handleOrderStatus?(request)` | `OrderStatusRequest` | `Promise<OrderStatusResponse>` | Called when the agent requests order status (`{ success }`). Defaults to `{ success: false }` if omitted. |
-| `handleLoyalty?(request)` | `LoyaltyRequest` | `Promise<LoyaltyResponse>` | Called when the agent triggers customer identification, promo/loyalty code application, reward redemption, point redemption, or loyalty removal. Return `{}` for guest sessions during identification, or populate `clientExecutionStatus` for provider rejections. |
+| `handleLoyalty?(request)` | `LoyaltyRequest` | `Promise<LoyaltyResponse>` | Called when the agent triggers customer identification, promo/loyalty code application, reward redemption, point redemption, or loyalty removal. Return `{}` for guest sessions during identification, or populate `loyaltyMetadata` (including `customer.nextTier`) / `clientExecutionStatus` for provider rejections. |
+| `handleValidateDeliveryAddress?(request)` | `ValidateDeliveryAddressRequest` | `Promise<ValidateDeliveryAddressResponse>` | Called when the agent validates a customer's delivery address against delivery zones and eligible stores (`success`, `validationStatus`, `validDeliveryStores`). Defaults to `{ success: false }` if omitted. |
 | `handleAudioLevel?(audioLevel)` | `number` (`0.0..1.0`) | `void` | Called with normalized microphone audio levels during active recording. |
 | `handleEvent?(event)` | `FoodOrderingServiceEvent` | `void` | Unified callback receiving all `OrderResponse` events (`sessionStarted`, `orderUpdate`, `speechRecognition`, `agentText`, `suggestedOptions`, `recommendedOrders`, `agentEvent`, `turnCompleted`, `interruptionSignal`, `sessionEnded`, `sessionLifecycle`, `error`). |
 
@@ -425,9 +426,9 @@ export function VoiceOrderingScreen(): React.JSX.Element {
 | Method | Description |
 | :--- | :--- |
 | `initialize(config: FoodOrderingClientConfig)` | Configures the native SDK (`gcpProjectName`, `location`, `brand`, optional `logLevel` (`'DEBUG' \| 'INFO' \| 'WARNING' \| 'ERROR' \| 'NONE'`, default `'ERROR'`), and `delegate`). Call once at app startup before starting a session (aliased as `configure()`). |
-| `setDelegate(delegate: FoodOrderingDelegate)` | Registers or updates the `FoodOrderingDelegate` implementation for all client execution callbacks (including mid-session updates to optional callbacks such as `handleLoyalty`), auth token requests, audio levels, and stream events. |
+| `setDelegate(delegate: FoodOrderingDelegate)` | Registers or updates the `FoodOrderingDelegate` implementation for all client execution callbacks (including mid-session updates to optional callbacks such as `handleLoyalty` and `handleValidateDeliveryAddress`), auth token requests, audio levels, and stream events. |
 | `requestMicrophonePermission()` | Checks and requests OS microphone permission (`Promise<boolean>`). |
-| `startSession(config: OrderingSessionConfig)` | Starts a voice ordering session (`storeId`, `userInfo` including `location`, `initialOrder`, `featureGate` including `storeSelectionEnabled` & `offersAndLoyaltyEnabled`) and resolves with the active `sessionId` (`Promise<string>`). Preserves mid-session `STORE_CHANGE` stores automatically across background/foreground reconnects. |
+| `startSession(config: OrderingSessionConfig)` | Starts a voice ordering session (`storeId`, `userInfo` including `location` and `customIntegrationAttributes`, `initialOrder`, `featureGate`, `ttsConfig`, `channelType`, `enableReconnectWelcomeMessage`) and resolves with the active `sessionId` (`Promise<string>`). Preserves mid-session `STORE_CHANGE` stores automatically across background/foreground reconnects. |
 | `sendText(text: string)` | Sends a text utterance to the active ordering session (commands sent while connecting are queued and sent once connected). |
 | `updateOrderState(order: Order)` | Pushes a client-side `Order` state update (e.g., from a touch UI cart edit) to the ordering agent. |
 | `sendCustomizedInput(input)` | Sends a `CustomizedInput` (`{ parameters: Record<string, string> }` or flat key-value map) to the active ordering session. |
@@ -445,6 +446,7 @@ export function VoiceOrderingScreen(): React.JSX.Element {
 - **Store Selection & Store Hours**: Enable `featureGate: { storeSelectionEnabled: true }` and optionally pass `userInfo.location` to support conversational store search (`STORE_CHANGE`), manual store picker handoff (`endSession.type === 'REQUESTED_STORE_SELECTION'`), and closed-store schedules (`endSession.storeSchedule` when `endSession.type === 'STORE_CLOSED'`).
 - **Suggested Offers, `Discount.customIntegrationAttributes` & Loyalty Rewards**: Enable `featureGate: { offersAndLoyaltyEnabled: true }` to receive `suggestedOptions.suggestedOffers.offers` (`SuggestedOffer` containing either `loyaltyReward?: LoyaltyReward` or `discount?: Discount`, both supporting `customIntegrationAttributes?: Record<string, unknown>`) and handle loyalty actions via `delegate.handleLoyalty`. `setDelegate(delegate)` can be updated dynamically mid-session.
 - **Delegate-Only Auth Token Provisioning**: `FoodOrderingClientConfig.authToken`/`authTokenExpiry`, `authTokenProvider`, `setAuthToken()`, and `setAuthTokenProvider()` have been removed. Supply all OAuth2 / Bearer tokens on demand through `FoodOrderingDelegate.handleAuthTokenRequest()` (registered via `configure({ ..., delegate })` or `setDelegate(delegate)` before `startSession()`).
+- **Session TTS, Channel, Reconnect Welcome & Walk-Up Fulfillment (`0.7.3`)**: Pass `ttsConfig: { voiceId }`, `channelType: 'MOBILE_APP' | 'VEHICLE_APP'`, and `enableReconnectWelcomeMessage: true` on `OrderingSessionConfig`, use `'FULFILLMENT_METHOD_WALK_UP'` on `OrderFulfillment.fulfillmentMethod`, attach partner-specific user metadata via `userInfo.customIntegrationAttributes`, return `loyaltyMetadata.customer.nextTier` (`displayName`, `amountRequired`) in `handleLoyalty`, implement `delegate.handleValidateDeliveryAddress`, and handle `endSession.type === 'DELIVERY_STORE_SELECTION_FAILURE'`.
 - **Forward-Compatible `UNKNOWN` Enum Fallbacks**: Unrecognized future server enum values map to `'UNKNOWN'` across all SDK enum unions rather than failing deserialization.
 
 See the repository [CHANGELOG.md](https://github.com/GoogleCloudPlatform/foodai-ordering-mobile-sdk/blob/main/CHANGELOG.md) for full release notes across iOS, Android, and React Native.

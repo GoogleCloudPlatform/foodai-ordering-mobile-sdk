@@ -41,6 +41,7 @@ import type {
   SubmitOrderRequest,
   SuggestedOptionsEvent,
   TurnCompletedEvent,
+  ValidateDeliveryAddressRequest,
 } from './types';
 
 /** Handle returned by listener registration; call `remove()` to unsubscribe. */
@@ -210,12 +211,13 @@ export class FoodOrderingClient {
   /**
    * Registers the `FoodOrderingDelegate` that handles auth token requests
    * (`handleAuthTokenRequest`), client execution requests (`handleFinalizeOrder`,
-   * `handleOrderPrices`, `handleSubmitOrder`, `handleOrderStatus`, `handleLoyalty`),
-   * microphone audio level updates (`handleAudioLevel`), and optional unified
-   * `handleEvent` callbacks.
+   * `handleOrderPrices`, `handleSubmitOrder`, `handleOrderStatus`, `handleLoyalty`,
+   * `handleValidateDeliveryAddress`), microphone audio level updates (`handleAudioLevel`),
+   * and optional unified `handleEvent` callbacks.
    *
    * Can also be called while a session is active to register or update optional
-   * callbacks (including `handleLoyalty`) on the fly without restarting the session.
+   * callbacks (including `handleLoyalty` and `handleValidateDeliveryAddress`) on the fly
+   * without restarting the session.
    */
   setDelegate(delegate: FoodOrderingDelegate): void {
     if (typeof delegate?.handleAuthTokenRequest !== 'function') {
@@ -259,7 +261,8 @@ export class FoodOrderingClient {
    *   background before the session connects.
    *
    * @param config Session configuration including `storeId`, optional `sessionId`,
-   *   `daypartId`, `userInfo`, `initialOrder`, `featureGate`, and `initialUtterance`.
+   *   `daypartId`, `userInfo`, `initialOrder`, `featureGate`, `initialUtterance`,
+   *   `ttsConfig`, `channelType`, and `enableReconnectWelcomeMessage`.
    * @returns The active `sessionId` string.
    */
   async startSession(config: OrderingSessionConfig): Promise<string> {
@@ -756,7 +759,52 @@ export class FoodOrderingClient {
       )
     );
 
-    // 7. Audio Level (handleAudioLevel)
+    // 7. Validate Delivery Address Request (handleValidateDeliveryAddress)
+    this.delegateBridgeSubscriptions.push(
+      NativeFoodOrdering.onValidateDeliveryAddressRequested(
+        async (raw: CodegenTypes.UnsafeObject) => {
+          const envelope =
+            fromUnsafeObject<
+              NativeDelegateRequestEnvelope<ValidateDeliveryAddressRequest>
+            >(raw);
+          const requestId = envelope?.requestId;
+          if (!requestId) {
+            return;
+          }
+          if (!this.delegate?.handleValidateDeliveryAddress) {
+            NativeFoodOrdering.respondToValidateDeliveryAddress(
+              requestId,
+              toUnsafeObject({ __unhandled: true })
+            );
+            return;
+          }
+          try {
+            const response = await this.delegate.handleValidateDeliveryAddress(
+              envelope.request ?? {}
+            );
+            NativeFoodOrdering.respondToValidateDeliveryAddress(
+              requestId,
+              toUnsafeObject(
+                prepareOutgoingPayload(response ?? { success: false })
+              )
+            );
+          } catch (err) {
+            NativeFoodOrdering.respondToValidateDeliveryAddress(
+              requestId,
+              toUnsafeObject({
+                __error: true,
+                errorMessage:
+                  err instanceof Error
+                    ? err.message
+                    : 'handleValidateDeliveryAddress failed.',
+              })
+            );
+          }
+        }
+      )
+    );
+
+    // 8. Audio Level (handleAudioLevel)
     this.delegateBridgeSubscriptions.push(
       NativeFoodOrdering.onAudioLevel((raw: CodegenTypes.UnsafeObject) => {
         const payload = fromUnsafeObject<AudioLevelEvent>(raw);
@@ -766,7 +814,7 @@ export class FoodOrderingClient {
       })
     );
 
-    // 8. Forward FoodOrderingServiceEvent (OrderResponse) to delegate.handleEvent
+    // 9. Forward FoodOrderingServiceEvent (OrderResponse) to delegate.handleEvent
     const forwardEvent = <
       K extends Exclude<keyof FoodOrderingEventMap, 'audioLevel'>,
     >(

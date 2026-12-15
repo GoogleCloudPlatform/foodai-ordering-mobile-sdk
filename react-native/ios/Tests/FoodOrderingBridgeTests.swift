@@ -597,4 +597,253 @@ final class FoodOrderingBridgeTests: XCTestCase {
       break
     }
   }
+
+  func testStartSessionDecodes073TtsChannelReconnectWelcomeWalkUpAndUserCustomAttributes() async {
+    let controller = FakeFoodOrderingClientController()
+    let impl = FoodOrderingSwiftImpl(clientController: controller)
+
+    let initResolved = expectation(description: "initialize resolved")
+    impl.initialize(
+      [
+        "gcpProjectName": "demo-project",
+        "location": "global",
+        "brand": "demo-brand",
+      ],
+      resolver: { _ in initResolved.fulfill() },
+      rejecter: { code, message, _ in
+        XCTFail("Unexpected reject \(code ?? ""): \(message ?? "")")
+      }
+    )
+    await fulfillment(of: [initResolved], timeout: 2.0)
+
+    let startResolved = expectation(description: "startSession resolved")
+    impl.startSession(
+      [
+        "storeId": "store-8810",
+        "sessionId": "ios-sess-073",
+        "ttsConfig": [
+          "voiceId": "en-US-Chirp3-HD-Aoede",
+        ],
+        "channelType": "VEHICLE_APP",
+        "enableReconnectWelcomeMessage": true,
+        "userInfo": [
+          "preferredName": "Alex",
+          "customIntegrationAttributes": [
+            "favoriteStores": ["1450", "2089"],
+            "favoriteOrder": [
+              "displayName": "My Usual",
+              "itemCount": 2,
+            ],
+            "isVip": true,
+            "optionalNote": NSNull(),
+          ],
+        ],
+        "initialOrder": [
+          "fulfillment": [
+            "fulfillmentMethod": "FULFILLMENT_METHOD_WALK_UP",
+          ],
+        ],
+      ],
+      resolver: { _ in startResolved.fulfill() },
+      rejecter: { code, message, _ in
+        XCTFail("Unexpected reject \(code ?? ""): \(message ?? "")")
+      }
+    )
+    await fulfillment(of: [startResolved], timeout: 2.0)
+
+    guard let config = controller.lastSessionConfig else {
+      XCTFail("Expected lastSessionConfig to be captured")
+      return
+    }
+    XCTAssertEqual(config.ttsConfig, TTSConfig(voiceID: "en-US-Chirp3-HD-Aoede"))
+    XCTAssertEqual(config.channelType, .vehicleApp)
+    XCTAssertTrue(config.enableReconnectWelcomeMessage)
+    XCTAssertEqual(config.initialOrder?.fulfillment?.method, .walkUp)
+    XCTAssertEqual(
+      config.userInfo?.customIntegrationAttributes?["favoriteStores"],
+      .array([.string("1450"), .string("2089")])
+    )
+    XCTAssertEqual(
+      config.userInfo?.customIntegrationAttributes?["favoriteOrder"],
+      .object(["displayName": .string("My Usual"), "itemCount": .int(2)])
+    )
+    XCTAssertEqual(config.userInfo?.customIntegrationAttributes?["isVip"], .bool(true))
+    XCTAssertEqual(config.userInfo?.customIntegrationAttributes?["optionalNote"], .null)
+  }
+
+  func testNextTierAndDeliveryStoreSelectionFailureRoundTrip() async {
+    let controller = FakeFoodOrderingClientController()
+    let impl = FoodOrderingSwiftImpl(clientController: controller)
+
+    var emitted: [(name: String, body: NSDictionary)] = []
+    impl.eventEmitterCallback = { [weak impl] name, body in
+      let eventName = name as String
+      emitted.append((eventName, body))
+      if eventName == "onLoyaltyRequested", let reqId = body["requestId"] as? NSString {
+        impl?.respondToLoyalty(
+          reqId,
+          response: [
+            "category": "LOYALTY_ACTION_CATEGORY_IDENTIFY_CUSTOMER",
+            "loyaltyMetadata": [
+              "customer": [
+                "name": "Alex",
+                "tier": "Gold",
+                "loyaltyAmount": ["units": 450],
+                "nextTier": [
+                  "displayName": "Legend",
+                  "amountRequired": ["units": 500],
+                ],
+              ],
+            ],
+          ]
+        )
+      }
+    }
+
+    // 1. Incoming handleLoyalty response decodes CustomerInformation.NextTier
+    let loyaltyResult = await impl.handleLoyalty(
+      request: LoyaltyRequest(category: .identifyCustomer)
+    )
+    switch loyaltyResult {
+    case .success(let response):
+      XCTAssertEqual(
+        response.loyaltyMetadata?.customer?.nextTier,
+        CustomerInformation.NextTier(
+          displayName: "Legend",
+          amountRequired: LoyaltyAmount(units: 500)
+        )
+      )
+    case .failure(let error):
+      XCTFail("Expected success but got \(error)")
+    }
+
+    // 2. Outgoing OrderUpdate encodes CustomerInformation.NextTier
+    emitted.removeAll()
+    impl.handleEvent(.sessionStarted(sessionID: "ios-sess-073"))
+    emitted.removeAll()
+    impl.handleEvent(
+      .updatedOrderState(
+        OrderState(
+          order: Order(
+            metadata: OrderMetadata(
+              loyaltyMetadata: LoyaltyMetadata(
+                customer: CustomerInformation(
+                  name: "Alex",
+                  loyaltyAmount: LoyaltyAmount(units: 450),
+                  tier: "Gold",
+                  nextTier: CustomerInformation.NextTier(
+                    displayName: "Legend",
+                    amountRequired: LoyaltyAmount(units: 500)
+                  )
+                )
+              )
+            )
+          ),
+          changed: true,
+          status: .succeeded
+        )
+      )
+    )
+    let orderDict = emitted.first?.body["order"] as? NSDictionary
+    let nextTierDict = ((((orderDict?["metadata"] as? NSDictionary)?["loyaltyMetadata"]
+      as? NSDictionary)?["customer"] as? NSDictionary)?["nextTier"] as? NSDictionary)
+    XCTAssertEqual(nextTierDict?["displayName"] as? String, "Legend")
+    let amountRequiredDict = nextTierDict?["amountRequired"] as? NSDictionary
+    XCTAssertEqual("\(amountRequiredDict?["units"] ?? "")", "500")
+
+    // 3. SessionEnded .deliveryStoreSelectionFailure emits DELIVERY_STORE_SELECTION_FAILURE
+    emitted.removeAll()
+    impl.handleEvent(
+      .sessionEnded(
+        sessionID: "ios-sess-073",
+        sessionEnded: OrderResponse.SessionEnded(
+          type: .deliveryStoreSelectionFailure,
+          reason: "No delivering store"
+        )
+      )
+    )
+    XCTAssertEqual(
+      (emitted.first?.body["endSession"] as? NSDictionary)?["type"] as? String,
+      "DELIVERY_STORE_SELECTION_FAILURE"
+    )
+  }
+
+  func testHandleValidateDeliveryAddressRoundTripsSuccessUnhandledAndError() async {
+    let controller = FakeFoodOrderingClientController()
+    let impl = FoodOrderingSwiftImpl(clientController: controller)
+
+    var nextReplyFactory: ((NSDictionary) -> NSDictionary)?
+    impl.eventEmitterCallback = { [weak impl] name, body in
+      guard name as String == "onValidateDeliveryAddressRequested",
+        let requestId = body["requestId"] as? NSString,
+        let requestPayload = body["request"] as? NSDictionary
+      else {
+        return
+      }
+      let reply = nextReplyFactory?(requestPayload) ?? [:]
+      impl?.respondToValidateDeliveryAddress(requestId, response: reply)
+    }
+
+    // 1. Happy path
+    var observedPostalCode: String?
+    nextReplyFactory = { requestPayload in
+      observedPostalCode =
+        ((requestPayload["deliveryAddress"] as? NSDictionary)?["address"] as? NSDictionary)?[
+          "postalCode"
+        ] as? String
+      return [
+        "success": true,
+        "validationStatus": "VALIDATION_STATUS_VALID",
+        "validDeliveryStores": [
+          ["store": "1450"],
+        ],
+      ]
+    }
+    let okResult = await impl.handleValidateDeliveryAddress(
+      request: ValidateDeliveryAddressRequest(
+        deliveryAddress: DeliveryAddress(address: PostalAddress(postalCode: "94043"))
+      )
+    )
+    XCTAssertEqual(observedPostalCode, "94043")
+    switch okResult {
+    case .success(let response):
+      XCTAssertTrue(response.success)
+      XCTAssertEqual(response.validationStatus, .valid)
+      XCTAssertEqual(response.validDeliveryStores, [ValidDeliveryStore(store: "1450")])
+    case .failure(let error):
+      XCTFail("Expected success but got \(error)")
+    }
+
+    // 2. Unhandled sentinel delegates to default protocol fallback
+    nextReplyFactory = { _ in ["__unhandled": true] }
+    let unhandledResult = await impl.handleValidateDeliveryAddress(
+      request: ValidateDeliveryAddressRequest()
+    )
+    switch unhandledResult {
+    case .success:
+      XCTFail("Expected failure for __unhandled validateDeliveryAddress request")
+    case .failure(let error):
+      XCTAssertTrue(
+        String(reflecting: error).contains("UnimplementedValidateDeliveryAddressHandlerError"),
+        "Expected UnimplementedValidateDeliveryAddressHandlerError, got \(String(reflecting: error))"
+      )
+    }
+
+    // 3. Error sentinel propagates delegate error
+    nextReplyFactory = { _ in
+      [
+        "__error": true,
+        "errorMessage": "Geocoder service unavailable",
+      ]
+    }
+    let errorResult = await impl.handleValidateDeliveryAddress(
+      request: ValidateDeliveryAddressRequest()
+    )
+    switch errorResult {
+    case .success:
+      XCTFail("Expected failure for __error validateDeliveryAddress request")
+    case .failure(let error):
+      XCTAssertEqual(error.localizedDescription, "Geocoder service unavailable")
+    }
+  }
 }

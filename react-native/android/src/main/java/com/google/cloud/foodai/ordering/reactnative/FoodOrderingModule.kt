@@ -32,6 +32,7 @@ import com.google.android.foodorderingaiagent.FoodOrderingClient
 import com.google.android.foodorderingaiagent.models.AccrualForecast
 import com.google.android.foodorderingaiagent.models.AgentEvent
 import com.google.android.foodorderingaiagent.models.AppliedOffer
+import com.google.android.foodorderingaiagent.models.ChannelType
 import com.google.android.foodorderingaiagent.models.ClientExecutionStatus
 import com.google.android.foodorderingaiagent.models.CustomerInformation
 import com.google.android.foodorderingaiagent.models.CustomizedInput
@@ -57,6 +58,7 @@ import com.google.android.foodorderingaiagent.models.FoodOrderingClientLoyaltyHa
 import com.google.android.foodorderingaiagent.models.FoodOrderingClientOrderPricesHandler
 import com.google.android.foodorderingaiagent.models.FoodOrderingClientOrderStatusHandler
 import com.google.android.foodorderingaiagent.models.FoodOrderingClientSubmitOrderHandler
+import com.google.android.foodorderingaiagent.models.FoodOrderingClientValidateDeliveryAddressHandler
 import com.google.android.foodorderingaiagent.models.FulfilledItem
 import com.google.android.foodorderingaiagent.models.FulfillmentMethod
 import com.google.android.foodorderingaiagent.models.FulfillmentState
@@ -116,9 +118,13 @@ import com.google.android.foodorderingaiagent.models.TimeOfDay
 import com.google.android.foodorderingaiagent.models.TimeOfDayRange
 import com.google.android.foodorderingaiagent.models.Timestamp
 import com.google.android.foodorderingaiagent.models.TippingInfo
+import com.google.android.foodorderingaiagent.models.TtsConfig
 import com.google.android.foodorderingaiagent.models.UpdatedOrderState
 import com.google.android.foodorderingaiagent.models.UserInfo
 import com.google.android.foodorderingaiagent.models.UserLocation
+import com.google.android.foodorderingaiagent.models.ValidDeliveryStore
+import com.google.android.foodorderingaiagent.models.ValidateDeliveryAddressRequest
+import com.google.android.foodorderingaiagent.models.ValidateDeliveryAddressResponse
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.logging.Level
@@ -174,6 +180,7 @@ internal data class FoodOrderingClientHandlers(
   val orderPricesHandler: FoodOrderingClientOrderPricesHandler,
   val orderStatusHandler: FoodOrderingClientOrderStatusHandler,
   val loyaltyHandler: FoodOrderingClientLoyaltyHandler,
+  val validateDeliveryAddressHandler: FoodOrderingClientValidateDeliveryAddressHandler,
 )
 
 private class RealFoodOrderingNativeClient(private val delegate: FoodOrderingClient) :
@@ -236,6 +243,7 @@ internal constructor(
           orderPricesHandler = handlers.orderPricesHandler,
           orderStatusHandler = handlers.orderStatusHandler,
           loyaltyHandler = handlers.loyaltyHandler,
+          validateDeliveryAddressHandler = handlers.validateDeliveryAddressHandler,
         )
       )
     },
@@ -339,6 +347,10 @@ internal constructor(
             },
           loyaltyHandler =
             FoodOrderingClientLoyaltyHandler { request -> requestLoyaltyFromBridge(request) },
+          validateDeliveryAddressHandler =
+            FoodOrderingClientValidateDeliveryAddressHandler { request ->
+              requestValidateDeliveryAddressFromBridge(request)
+            },
         )
       )
     synchronized(stateLock) { client = created }
@@ -376,6 +388,11 @@ internal constructor(
 
   @ReactMethod
   override fun respondToLoyalty(requestId: String, response: ReadableMap) {
+    pendingDelegateRequests.remove(requestId)?.complete(response)
+  }
+
+  @ReactMethod
+  override fun respondToValidateDeliveryAddress(requestId: String, response: ReadableMap) {
     pendingDelegateRequests.remove(requestId)?.complete(response)
   }
 
@@ -445,6 +462,10 @@ internal constructor(
               initialUtterance = sessionConfigMap.getOptionalString("initialUtterance"),
               daypartId = sessionConfigMap.getOptionalString("daypartId"),
               initialOrder = sessionConfigMap.getOptionalMap("initialOrder")?.toOrder(),
+              ttsConfig = sessionConfigMap.getOptionalMap("ttsConfig")?.toTtsConfig(),
+              channelType = parseChannelType(sessionConfigMap.getOptionalString("channelType")),
+              enableReconnectWelcomeMessage =
+                sessionConfigMap.getOptionalBoolean("enableReconnectWelcomeMessage") ?: false,
             )
 
           val alreadyCollectingCurrentClient: Boolean
@@ -843,6 +864,11 @@ internal constructor(
     eventSink?.invoke("onLoyaltyRequested", payload) ?: emitOnLoyaltyRequested(payload)
   }
 
+  private fun dispatchOnValidateDeliveryAddressRequested(payload: ReadableMap) {
+    eventSink?.invoke("onValidateDeliveryAddressRequested", payload)
+      ?: emitOnValidateDeliveryAddressRequested(payload)
+  }
+
   // ==========================================================================
   // Native -> JS Delegate Request Helpers
   // ==========================================================================
@@ -978,6 +1004,27 @@ internal constructor(
       )
     }
     return responseMap.toLoyaltyResponse()
+  }
+
+  private suspend fun requestValidateDeliveryAddressFromBridge(
+    request: ValidateDeliveryAddressRequest
+  ): ValidateDeliveryAddressResponse {
+    return try {
+      val responseMap =
+        awaitDelegateResponse(
+          emitRequest = ::dispatchOnValidateDeliveryAddressRequested,
+          requestMap = request.toWritableMap(),
+        )
+      if (
+        responseMap.getOptionalBoolean("__unhandled") == true ||
+          responseMap.getOptionalBoolean("__error") == true
+      ) {
+        return ValidateDeliveryAddressResponse(success = false)
+      }
+      responseMap.toValidateDeliveryAddressResponse()
+    } catch (_: Exception) {
+      ValidateDeliveryAddressResponse(success = false)
+    }
   }
 
   private fun defaultFinalizeOrderResponse(): FinalizeOrderResponse {
@@ -1338,9 +1385,37 @@ private fun ReadableMap.toLoyaltyResponse(): LoyaltyResponse =
     category = parseLoyaltyActionCategory(getOptionalString("category")),
     loyaltyMetadata = getOptionalMap("loyaltyMetadata")?.toLoyaltyMetadata(),
     customIntegrationAttributes =
-      getOptionalMap("customIntegrationAttributes")?.toHashMap() ?: emptyMap(),
+      getOptionalMap("customIntegrationAttributes")?.toArbitraryMap() ?: emptyMap(),
     clientExecutionStatus =
       getOptionalMap("clientExecutionStatus")?.toClientExecutionStatus(),
+  )
+
+private fun ReadableMap.toTtsConfig(): TtsConfig =
+  TtsConfig(voiceId = getOptionalString("voiceId") ?: getOptionalString("voiceID"))
+
+private fun parseChannelType(raw: String?): ChannelType {
+  val normalized = raw?.trim()?.uppercase() ?: return ChannelType.MOBILE_APP
+  return when (normalized) {
+    "VEHICLE_APP",
+    "CHANNEL_TYPE_VEHICLE_APP",
+    "VEHICLEAPP" -> ChannelType.VEHICLE_APP
+    else -> ChannelType.MOBILE_APP
+  }
+}
+
+private fun ReadableMap.toValidDeliveryStore(): ValidDeliveryStore =
+  ValidDeliveryStore(store = getOptionalString("store") ?: "")
+
+private fun ReadableMap.toValidateDeliveryAddressResponse(): ValidateDeliveryAddressResponse =
+  ValidateDeliveryAddressResponse(
+    success = getOptionalBoolean("success") ?: false,
+    validationStatus =
+      parseDeliveryAddressValidationStatus(getOptionalString("validationStatus"))
+        ?: DeliveryAddressValidationStatus.UNSPECIFIED,
+    validDeliveryStores =
+      getOptionalArray("validDeliveryStores")?.let { arr ->
+        (0 until arr.size()).mapNotNull { arr.getMap(it)?.toValidDeliveryStore() }
+      } ?: emptyList(),
   )
 
 private fun ReadableMap.toUserLocation(): UserLocation? {
@@ -1366,6 +1441,8 @@ private fun ReadableMap.toUserInfo(): UserInfo =
     loyaltyInfo = getOptionalMap("loyaltyInfo")?.toLoyaltyInfo(),
     savedDeliveryAddress = getOptionalMap("savedDeliveryAddress")?.toDeliveryAddress(),
     location = getOptionalMap("location")?.toUserLocation(),
+    customIntegrationAttributes =
+      getOptionalMap("customIntegrationAttributes")?.toArbitraryMap() ?: emptyMap(),
   )
 
 private fun ReadableMap.toFeatureGates(): FeatureGates =
@@ -1430,7 +1507,8 @@ private fun parseDeliveryAddressValidationStatus(
     "VALIDATION_STATUS_UNSPECIFIED",
     "UNSPECIFIED" -> DeliveryAddressValidationStatus.UNSPECIFIED
     "VALIDATION_STATUS_VALID",
-    "VALID" -> DeliveryAddressValidationStatus.VALID
+    "VALID",
+    "CONFIRMED" -> DeliveryAddressValidationStatus.VALID
     "VALIDATION_STATUS_INVALID",
     "INVALID" -> DeliveryAddressValidationStatus.INVALID
     "VALIDATION_STATUS_OUT_OF_RANGE",
@@ -1457,6 +1535,8 @@ private fun parseFulfillmentMethod(raw: String?): FulfillmentMethod? {
     "DELIVERY" -> FulfillmentMethod.DELIVERY
     "FULFILLMENT_METHOD_CURBSIDE",
     "CURBSIDE" -> FulfillmentMethod.CURBSIDE
+    "FULFILLMENT_METHOD_WALK_UP",
+    "WALK_UP" -> FulfillmentMethod.WALK_UP
     "UNKNOWN" -> FulfillmentMethod.UNKNOWN
     else -> FulfillmentMethod.UNKNOWN
   }
@@ -1529,11 +1609,18 @@ private fun ReadableMap.toLoyaltyAmount(): LoyaltyAmount =
 private fun ReadableMap.toLoyaltyInfo(): LoyaltyInfo =
   LoyaltyInfo(loyaltyAmount = getOptionalMap("loyaltyAmount")?.toLoyaltyAmount())
 
+private fun ReadableMap.toNextTier(): CustomerInformation.NextTier =
+  CustomerInformation.NextTier(
+    displayName = getOptionalString("displayName"),
+    amountRequired = getOptionalMap("amountRequired")?.toLoyaltyAmount(),
+  )
+
 private fun ReadableMap.toCustomerInformation(): CustomerInformation =
   CustomerInformation(
     name = getOptionalString("name"),
     loyaltyAmount = getOptionalMap("loyaltyAmount")?.toLoyaltyAmount(),
     tier = getOptionalString("tier"),
+    nextTier = getOptionalMap("nextTier")?.toNextTier(),
   )
 
 private fun ReadableMap.toAccrualForecast(): AccrualForecast =
@@ -1573,7 +1660,7 @@ private fun ReadableMap.toLoyaltyReward(): LoyaltyReward =
     image = getOptionalMap("image")?.toImage(),
     expireTime = getOptionalMap("expireTime")?.toTimestamp(),
     customIntegrationAttributes =
-      getOptionalMap("customIntegrationAttributes")?.toHashMap() ?: emptyMap(),
+      getOptionalMap("customIntegrationAttributes")?.toArbitraryMap() ?: emptyMap(),
   )
 
 private fun ReadableMap.toLoyaltyMetadata(): LoyaltyMetadata =
@@ -1631,7 +1718,7 @@ private fun ReadableMap.toOrderModifier(): OrderModifier =
       getOptionalMap("integrationAttributes")?.let {
         ModifierIntegrationAttributes(
           customIntegrationAttributes =
-            it.getOptionalMap("customIntegrationAttributes")?.toHashMap() ?: emptyMap(),
+            it.getOptionalMap("customIntegrationAttributes")?.toArbitraryMap() ?: emptyMap(),
           externalModifierId = it.getOptionalString("externalModifierId"),
         )
       },
@@ -1649,7 +1736,7 @@ private fun ReadableMap.toOrderModifierGroup(): OrderModifierGroup =
       getOptionalMap("integrationAttributes")?.let {
         ModifierGroupIntegrationAttributes(
           customIntegrationAttributes =
-            it.getOptionalMap("customIntegrationAttributes")?.toHashMap() ?: emptyMap(),
+            it.getOptionalMap("customIntegrationAttributes")?.toArbitraryMap() ?: emptyMap(),
           externalModifierGroupId = it.getOptionalString("externalModifierGroupId"),
         )
       },
@@ -1671,7 +1758,7 @@ private fun ReadableMap.toOrderItem(): OrderItem =
       getOptionalMap("integrationAttributes")?.let {
         ItemIntegrationAttributes(
           customIntegrationAttributes =
-            it.getOptionalMap("customIntegrationAttributes")?.toHashMap() ?: emptyMap(),
+            it.getOptionalMap("customIntegrationAttributes")?.toArbitraryMap() ?: emptyMap(),
           externalItemId = it.getOptionalString("externalItemId"),
         )
       },
@@ -1732,7 +1819,7 @@ private fun ReadableMap.toOrder(): Order =
         )
       },
     customIntegrationAttributes =
-      getOptionalMap("customIntegrationAttributes")?.toHashMap() ?: emptyMap(),
+      getOptionalMap("customIntegrationAttributes")?.toArbitraryMap() ?: emptyMap(),
   )
 
 // ============================================================================
@@ -1775,6 +1862,11 @@ private fun LoyaltyRequest.toWritableMap(): WritableMap =
     loyaltyAmount?.let { putMap("loyaltyAmount", it.toWritableMap()) }
   }
 
+private fun ValidateDeliveryAddressRequest.toWritableMap(): WritableMap =
+  createMap().apply {
+    deliveryAddress?.let { putMap("deliveryAddress", it.toWritableMap()) }
+  }
+
 private fun SubmitOrderRequest.toWritableMap(): WritableMap =
   createMap().apply {
     paymentInfo?.let { putMap("paymentInfo", it.toWritableMap()) }
@@ -1801,11 +1893,18 @@ private fun PaymentInfo.toWritableMap(): WritableMap =
 private fun LoyaltyInfo.toWritableMap(): WritableMap =
   createMap().apply { loyaltyAmount?.let { putMap("loyaltyAmount", it.toWritableMap()) } }
 
+private fun CustomerInformation.NextTier.toWritableMap(): WritableMap =
+  createMap().apply {
+    displayName?.let { putString("displayName", it) }
+    amountRequired?.let { putMap("amountRequired", it.toWritableMap()) }
+  }
+
 private fun CustomerInformation.toWritableMap(): WritableMap =
   createMap().apply {
     name?.let { putString("name", it) }
     loyaltyAmount?.let { putMap("loyaltyAmount", it.toWritableMap()) }
     tier?.let { putString("tier", it) }
+    nextTier?.let { putMap("nextTier", it.toWritableMap()) }
   }
 
 private fun AccrualForecast.toWritableMap(): WritableMap =
@@ -2398,4 +2497,39 @@ private fun WritableArray.pushArbitraryValue(value: Any?) {
     is Array<*> -> pushArray(value.asIterable().toArbitraryWritableArray())
     else -> pushString(value.toString())
   }
+}
+
+private fun ReadableMap.toArbitraryMap(): Map<String, Any?> {
+  val result = LinkedHashMap<String, Any?>()
+  val iterator = keySetIterator()
+  while (iterator.hasNextKey()) {
+    val key = iterator.nextKey()
+    result[key] =
+      when (getType(key)) {
+        ReadableType.Null -> null
+        ReadableType.Boolean -> getBoolean(key)
+        ReadableType.Number -> getDouble(key)
+        ReadableType.String -> getString(key)
+        ReadableType.Map -> getMap(key)?.toArbitraryMap()
+        ReadableType.Array -> getArray(key)?.toArbitraryList()
+      }
+  }
+  return result
+}
+
+private fun ReadableArray.toArbitraryList(): List<Any?> {
+  val result = ArrayList<Any?>(size())
+  for (i in 0 until size()) {
+    result.add(
+      when (getType(i)) {
+        ReadableType.Null -> null
+        ReadableType.Boolean -> getBoolean(i)
+        ReadableType.Number -> getDouble(i)
+        ReadableType.String -> getString(i)
+        ReadableType.Map -> getMap(i)?.toArbitraryMap()
+        ReadableType.Array -> getArray(i)?.toArbitraryList()
+      }
+    )
+  }
+  return result
 }

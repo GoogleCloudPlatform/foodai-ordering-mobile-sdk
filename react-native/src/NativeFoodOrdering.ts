@@ -78,6 +78,14 @@ export interface Spec extends TurboModule {
   ): void;
 
   /**
+   * Resolves an on-demand `handleValidateDeliveryAddress` call from the native bridge.
+   */
+  respondToValidateDeliveryAddress(
+    requestId: string,
+    response: CodegenTypes.UnsafeObject
+  ): void;
+
+  /**
    * Rejects any pending delegate request (`requestId`) on the native bridge.
    */
   rejectDelegateRequest(requestId: string, errorMessage: string): void;
@@ -155,6 +163,7 @@ export interface Spec extends TurboModule {
   readonly onOrderPricesRequested: CodegenTypes.EventEmitter<CodegenTypes.UnsafeObject>;
   readonly onOrderStatusRequested: CodegenTypes.EventEmitter<CodegenTypes.UnsafeObject>;
   readonly onLoyaltyRequested: CodegenTypes.EventEmitter<CodegenTypes.UnsafeObject>;
+  readonly onValidateDeliveryAddressRequested: CodegenTypes.EventEmitter<CodegenTypes.UnsafeObject>;
 }
 
 export type NativeFoodOrderingModuleSpec = Spec;

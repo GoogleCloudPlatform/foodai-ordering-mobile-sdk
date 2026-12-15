@@ -15,14 +15,19 @@
 package com.google.cloud.foodai.ordering.reactnative
 
 import android.content.Context
+import com.facebook.react.bridge.JavaOnlyArray
 import com.facebook.react.bridge.JavaOnlyMap
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReadableMap
 import com.google.android.foodorderingaiagent.models.AgentEvent
+import com.google.android.foodorderingaiagent.models.ChannelType
 import com.google.android.foodorderingaiagent.models.ClientExecutionStatus
+import com.google.android.foodorderingaiagent.models.CustomerInformation
 import com.google.android.foodorderingaiagent.models.CustomizedInput
 import com.google.android.foodorderingaiagent.models.DayOfWeek
+import com.google.android.foodorderingaiagent.models.DeliveryAddress
+import com.google.android.foodorderingaiagent.models.DeliveryAddressValidationStatus
 import com.google.android.foodorderingaiagent.models.Discount
 import com.google.android.foodorderingaiagent.models.DiscountScope
 import com.google.android.foodorderingaiagent.models.DiscountType
@@ -33,14 +38,17 @@ import com.google.android.foodorderingaiagent.models.FoodOrderingClientConfig
 import com.google.android.foodorderingaiagent.models.FulfillmentMethod
 import com.google.android.foodorderingaiagent.models.LoyaltyActionCategory
 import com.google.android.foodorderingaiagent.models.LoyaltyAmount
+import com.google.android.foodorderingaiagent.models.LoyaltyMetadata
 import com.google.android.foodorderingaiagent.models.LoyaltyRequest
 import com.google.android.foodorderingaiagent.models.LoyaltyReward
 import com.google.android.foodorderingaiagent.models.Money
 import com.google.android.foodorderingaiagent.models.Order
+import com.google.android.foodorderingaiagent.models.OrderMetadata
 import com.google.android.foodorderingaiagent.models.OrderPriceInfo
 import com.google.android.foodorderingaiagent.models.OrderResponse
 import com.google.android.foodorderingaiagent.models.OrderStateUpdateStatus
 import com.google.android.foodorderingaiagent.models.OrderingSessionConfig
+import com.google.android.foodorderingaiagent.models.PostalAddress
 import com.google.android.foodorderingaiagent.models.RecommendedOrder
 import com.google.android.foodorderingaiagent.models.RecommendedOrders
 import com.google.android.foodorderingaiagent.models.StoreSchedule
@@ -50,7 +58,10 @@ import com.google.android.foodorderingaiagent.models.SuggestedOptions
 import com.google.android.foodorderingaiagent.models.TimeOfDay
 import com.google.android.foodorderingaiagent.models.TimeOfDayRange
 import com.google.android.foodorderingaiagent.models.Timestamp
+import com.google.android.foodorderingaiagent.models.TtsConfig
 import com.google.android.foodorderingaiagent.models.UpdatedOrderState
+import com.google.android.foodorderingaiagent.models.ValidDeliveryStore
+import com.google.android.foodorderingaiagent.models.ValidateDeliveryAddressRequest
 import java.lang.reflect.Proxy
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -1184,5 +1195,318 @@ class FoodOrderingModuleTest {
       listOf("Fresh after release"),
       emitted.filter { it.name == "onAgentText" }.map { it.body.getString("text") },
     )
+  }
+
+  @Test
+  fun startSession_decodes073TtsChannelReconnectWelcomeWalkUpAndUserCustomAttributes() = runTest {
+    val dispatcher = UnconfinedTestDispatcher(testScheduler)
+    val reactContext = Mockito.mock(ReactApplicationContext::class.java)
+    val fakeClient = FakeFoodOrderingNativeClient()
+
+    val module =
+      FoodOrderingModule(
+        reactContext = reactContext,
+        mainDispatcher = dispatcher,
+        sdkConfigurer = {},
+        clientFactory = { fakeClient },
+        eventSink = { _, _ -> },
+        delegateRequestTimeoutMs = 2_000L,
+      )
+
+    module.initialize(
+      JavaOnlyMap().apply {
+        putString("gcpProjectName", "demo-project")
+        putString("location", "global")
+        putString("brand", "demo-brand")
+      },
+      CapturedPromise().proxy,
+    )
+
+    val startPromise = CapturedPromise()
+    module.startSession(
+      JavaOnlyMap().apply {
+        putString("storeId", "store-8810")
+        putString("sessionId", "sess-073")
+        putMap("ttsConfig", JavaOnlyMap().apply { putString("voiceId", "en-US-Chirp3-HD-Aoede") })
+        putString("channelType", "VEHICLE_APP")
+        putBoolean("enableReconnectWelcomeMessage", true)
+        putMap(
+          "userInfo",
+          JavaOnlyMap().apply {
+            putString("preferredName", "Alex")
+            putMap(
+              "customIntegrationAttributes",
+              JavaOnlyMap().apply {
+                putArray(
+                  "favoriteStores",
+                  JavaOnlyArray().apply {
+                    pushString("1450")
+                    pushString("2089")
+                  },
+                )
+                putMap("favoriteOrder", JavaOnlyMap().apply { putString("displayName", "My Usual") })
+                putBoolean("isVip", true)
+                putNull("optionalNote")
+              },
+            )
+          },
+        )
+        putMap(
+          "initialOrder",
+          JavaOnlyMap().apply {
+            putMap(
+              "fulfillment",
+              JavaOnlyMap().apply { putString("fulfillmentMethod", "FULFILLMENT_METHOD_WALK_UP") },
+            )
+          },
+        )
+      },
+      startPromise.proxy,
+    )
+
+    assertTrue(startPromise.resolved)
+    val config = fakeClient.lastSessionConfig
+    assertNotNull(config)
+    assertEquals(TtsConfig(voiceId = "en-US-Chirp3-HD-Aoede"), config!!.ttsConfig)
+    assertEquals(ChannelType.VEHICLE_APP, config.channelType)
+    assertTrue(config.enableReconnectWelcomeMessage)
+    assertEquals(FulfillmentMethod.WALK_UP, config.initialOrder?.fulfillment?.method)
+    val attrs = config.userInfo?.customIntegrationAttributes
+    assertNotNull(attrs)
+    assertEquals(listOf("1450", "2089"), attrs!!["favoriteStores"])
+    assertEquals(mapOf("displayName" to "My Usual"), attrs["favoriteOrder"])
+    assertEquals(true, attrs["isVip"])
+    assertTrue(attrs.containsKey("optionalNote"))
+    assertNull(attrs["optionalNote"])
+  }
+
+  @Test
+  fun nextTierAndDeliveryStoreSelectionFailure_roundTripCleanly() = runTest {
+    val dispatcher = UnconfinedTestDispatcher(testScheduler)
+    val reactContext = Mockito.mock(ReactApplicationContext::class.java)
+    val emitted = mutableListOf<EmittedEvent>()
+    var capturedHandlers: FoodOrderingClientHandlers? = null
+    lateinit var module: FoodOrderingModule
+
+    module =
+      FoodOrderingModule(
+        reactContext = reactContext,
+        mainDispatcher = dispatcher,
+        sdkConfigurer = {},
+        clientFactory = { handlers ->
+          capturedHandlers = handlers
+          FakeFoodOrderingNativeClient()
+        },
+        eventSink = { name, body ->
+          emitted.add(EmittedEvent(name, body))
+          if (name == "onLoyaltyRequested") {
+            val reqId = body.getString("requestId")!!
+            module.respondToLoyalty(
+              reqId,
+              JavaOnlyMap().apply {
+                putString("category", "LOYALTY_ACTION_CATEGORY_IDENTIFY_CUSTOMER")
+                putMap(
+                  "loyaltyMetadata",
+                  JavaOnlyMap().apply {
+                    putMap(
+                      "customer",
+                      JavaOnlyMap().apply {
+                        putString("name", "Alex")
+                        putString("tier", "Gold")
+                        putMap("loyaltyAmount", JavaOnlyMap().apply { putDouble("units", 450.0) })
+                        putMap(
+                          "nextTier",
+                          JavaOnlyMap().apply {
+                            putString("displayName", "Legend")
+                            putMap(
+                              "amountRequired",
+                              JavaOnlyMap().apply { putDouble("units", 500.0) },
+                            )
+                          },
+                        )
+                      },
+                    )
+                  },
+                )
+              },
+            )
+          }
+        },
+        delegateRequestTimeoutMs = 2_000L,
+      )
+
+    module.initialize(
+      JavaOnlyMap().apply {
+        putString("gcpProjectName", "demo-project")
+        putString("location", "global")
+        putString("brand", "demo-brand")
+      },
+      CapturedPromise().proxy,
+    )
+
+    // 1. Incoming handleLoyalty response decodes CustomerInformation.NextTier
+    val loyaltyResp =
+      async {
+          capturedHandlers!!
+            .loyaltyHandler
+            .handleLoyalty(LoyaltyRequest(category = LoyaltyActionCategory.IDENTIFY_CUSTOMER))
+        }
+        .await()
+    assertEquals(
+      CustomerInformation.NextTier(
+        displayName = "Legend",
+        amountRequired = LoyaltyAmount(units = 500L),
+      ),
+      loyaltyResp.loyaltyMetadata?.customer?.nextTier,
+    )
+
+    // 2. Outgoing OrderUpdate serializes CustomerInformation.NextTier
+    emitted.clear()
+    module.handleOrderResponse(
+      OrderResponse.OrderUpdate(
+        updatedOrderState =
+          UpdatedOrderState(
+            order =
+              Order(
+                metadata =
+                  OrderMetadata(
+                    loyaltyMetadata =
+                      LoyaltyMetadata(
+                        customer =
+                          CustomerInformation(
+                            name = "Alex",
+                            loyaltyAmount = LoyaltyAmount(units = 450L),
+                            tier = "Gold",
+                            nextTier =
+                              CustomerInformation.NextTier(
+                                displayName = "Legend",
+                                amountRequired = LoyaltyAmount(units = 500L),
+                              ),
+                          )
+                      )
+                  )
+              ),
+            changed = true,
+            status = OrderStateUpdateStatus.SUCCEEDED,
+          ),
+        sessionId = "sess-073",
+      )
+    )
+    val nextTierMap =
+      emitted
+        .single { it.name == "onOrderUpdate" }
+        .body
+        .getMap("order")
+        ?.getMap("metadata")
+        ?.getMap("loyaltyMetadata")
+        ?.getMap("customer")
+        ?.getMap("nextTier")
+    assertNotNull(nextTierMap)
+    assertEquals("Legend", nextTierMap!!.getString("displayName"))
+    assertEquals(500.0, nextTierMap.getMap("amountRequired")!!.getDouble("units"), 1e-6)
+
+    // 3. SessionEnd with DELIVERY_STORE_SELECTION_FAILURE emits expected wire string
+    emitted.clear()
+    module.handleOrderResponse(
+      OrderResponse.SessionEnd(
+        endSession =
+          EndSession(
+            type = EndType.DELIVERY_STORE_SELECTION_FAILURE,
+            reason = "No delivering store",
+          ),
+        sessionId = "sess-073",
+      )
+    )
+    assertEquals(
+      "DELIVERY_STORE_SELECTION_FAILURE",
+      emitted.single { it.name == "onSessionEnded" }.body.getMap("endSession")?.getString("type"),
+    )
+  }
+
+  @Test
+  fun validateDeliveryAddressHandler_roundTripsSuccessUnhandledAndError() = runTest {
+    val dispatcher = UnconfinedTestDispatcher(testScheduler)
+    val reactContext = Mockito.mock(ReactApplicationContext::class.java)
+    var capturedHandlers: FoodOrderingClientHandlers? = null
+    var nextReplyFactory: ((ReadableMap) -> JavaOnlyMap)? = null
+    lateinit var module: FoodOrderingModule
+
+    module =
+      FoodOrderingModule(
+        reactContext = reactContext,
+        mainDispatcher = dispatcher,
+        sdkConfigurer = {},
+        clientFactory = { handlers ->
+          capturedHandlers = handlers
+          FakeFoodOrderingNativeClient()
+        },
+        eventSink = { name, body ->
+          if (name == "onValidateDeliveryAddressRequested") {
+            val requestId = body.getString("requestId")!!
+            val reply = nextReplyFactory?.invoke(body.getMap("request")!!) ?: JavaOnlyMap()
+            module.respondToValidateDeliveryAddress(requestId, reply)
+          }
+        },
+        delegateRequestTimeoutMs = 2_000L,
+      )
+
+    module.initialize(
+      JavaOnlyMap().apply {
+        putString("gcpProjectName", "demo-project")
+        putString("location", "global")
+        putString("brand", "demo-brand")
+      },
+      CapturedPromise().proxy,
+    )
+
+    val handler = capturedHandlers?.validateDeliveryAddressHandler
+    assertNotNull(handler)
+
+    // 1. Happy path
+    var observedPostalCode: String? = null
+    nextReplyFactory = { requestMap ->
+      observedPostalCode =
+        requestMap.getMap("deliveryAddress")?.getMap("address")?.getString("postalCode")
+      JavaOnlyMap().apply {
+        putBoolean("success", true)
+        putString("validationStatus", "VALIDATION_STATUS_VALID")
+        putArray(
+          "validDeliveryStores",
+          JavaOnlyArray().apply { pushMap(JavaOnlyMap().apply { putString("store", "1450") }) },
+        )
+      }
+    }
+
+    val okResponse =
+      async {
+          handler!!.handleValidateDeliveryAddress(
+            ValidateDeliveryAddressRequest(
+              deliveryAddress = DeliveryAddress(address = PostalAddress(postalCode = "94043"))
+            )
+          )
+        }
+        .await()
+    assertEquals("94043", observedPostalCode)
+    assertTrue(okResponse.success)
+    assertEquals(DeliveryAddressValidationStatus.VALID, okResponse.validationStatus)
+    assertEquals(listOf(ValidDeliveryStore(store = "1450")), okResponse.validDeliveryStores)
+
+    // 2. Unhandled sentinel returns success = false
+    nextReplyFactory = { JavaOnlyMap().apply { putBoolean("__unhandled", true) } }
+    val unhandledResp =
+      async { handler!!.handleValidateDeliveryAddress(ValidateDeliveryAddressRequest()) }.await()
+    assertFalse(unhandledResp.success)
+    assertTrue(unhandledResp.validDeliveryStores.isEmpty())
+
+    // 3. Error sentinel returns success = false
+    nextReplyFactory = {
+      JavaOnlyMap().apply {
+        putBoolean("__error", true)
+        putString("errorMessage", "Address service unavailable")
+      }
+    }
+    val errResp =
+      async { handler!!.handleValidateDeliveryAddress(ValidateDeliveryAddressRequest()) }.await()
+    assertFalse(errResp.success)
   }
 }
